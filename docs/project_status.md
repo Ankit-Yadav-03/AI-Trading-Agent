@@ -342,7 +342,7 @@ Records situations where the system evaluated a ticker but decided not to trade.
 | `signal_agreement` | VARCHAR  | Nullable                  |
 | `pe_ratio`         | FLOAT    | Nullable                  |
 | `sector`           | VARCHAR  | Nullable                  |
-| `news_count`       | VARCHAR  | Nullable                  |
+| `news_count`       | INTEGER  | Nullable                  |
 
 ---
 

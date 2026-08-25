@@ -90,17 +90,27 @@ def main() -> int:
     start_total = time.monotonic()
 
     # ── Step 1: Download latest bhavcopy ─────────────────────────────────────
-    # --resume skips dates already in download_log.json — fast on subsequent runs
-    download_ok = run_step(
-        label="Bhavcopy download",
-        cmd=[sys.executable, str(DOWNLOAD_SCRIPT), "--resume"],
-        cwd=PROJECT_ROOT,
-    )
+    # sync_missing checks only last 30 weekdays — fast on subsequent runs (~2s)
+    # Full 5-year --resume scan is for manual rebuild only, not startup
+    import sys as _sys
+    _sys.path.insert(0, str(PROJECT_ROOT))
+    from scripts.download_bhavcopy import sync_missing
 
-    if not download_ok:
+    logger.info("── Bhavcopy download ──")
+    _dl_start = time.monotonic()
+    download_ok = False
+    try:
+        _downloaded = sync_missing(days_back=30)
+        logger.info(
+            "Bhavcopy download completed in %.1fs (%d new files)",
+            time.monotonic() - _dl_start, _downloaded
+        )
+        download_ok = True
+    except Exception as _dl_err:
         logger.warning(
             "Bhavcopy download failed — will attempt feature append with "
-            "existing combined.parquet. Features may be 1 day stale."
+            "existing combined.parquet. Features may be 1 day stale. Error: %s",
+            _dl_err
         )
         # Don't abort — append can still run against whatever combined.parquet exists
 

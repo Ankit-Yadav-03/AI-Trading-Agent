@@ -5,16 +5,7 @@ cur = conn.cursor()
 
 # List of 15 queries
 queries = [
-    """SELECT * FROM paper_positions ;""",
-    """SELECT * FROM paper_orders WHERE DATE(placed_at) = '2026-08-24';""",
-    """SELECT * FROM trade_theses WHERE DATE(created_at) = '2026-08-24';""",
-    """SELECT * FROM signals WHERE DATE(generated_at) = '2026-08-24';""",
-    """SELECT * FROM watchlist ;""",
-    """SELECT * FROM quota_usage WHERE DATE(last_updated) = '2026-08-24';""",
-    """SELECT * FROM trades WHERE DATE(closed_at) = '2026-08-24';""",
-    """SELECT * FROM no_trade_log WHERE DATE(created_at) = '2026-08-24';""",
-    """SELECT * FROM cycle_summaries WHERE DATE(started_at) = '2026-08-24';""",
-    """SELECT * FROM execution_logs WHERE DATE(logged_at) = '2026-08-24';"""
+    """PRAGMA table_info(no_trade_log)"""
 ]
 
 

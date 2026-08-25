@@ -633,12 +633,13 @@ class ExecutionAgent(BaseAgent):
                     _sig_map[_s.agent_type] = _s
 
             if len(_sig_map) < 3:
+                _aligned = 0
                 logger.info(
                     "Scale reentry: %s — fewer than 3 signals in DB today (%d found), "
-                    "skipping reentry. Normal cycle will re-evaluate.",
+                    "proceeding on scale-out momentum confirmation.",
                     ticker, len(_sig_map)
                 )
-            # bypass alignment check — scale-out profit is sufficient confirmation
+                # no return — intentional bypass, fall through to position sizing
             else:
                 _thesis_bias = "bullish" if direction == "long" else "bearish"
                 _aligned = sum(
@@ -1046,6 +1047,12 @@ class ExecutionAgent(BaseAgent):
                         "stop_type=%s stop_level=%.4f",
                         trade.ticker, close_reason, current, stop_type, thesis.stop_loss
                     )
+                    if position:
+                        try:
+                            session.expunge(position)
+                        except Exception:
+                            pass
+                        position = None
                     success = await self.close_position(
                         trade, session, reason=close_reason
                     )
@@ -1335,6 +1342,12 @@ class ExecutionAgent(BaseAgent):
                             )
 
                             if decision == "exit":
+                                if position:
+                                    try:
+                                        session.expunge(position)
+                                    except Exception:
+                                        pass
+                                    position = None
                                 success = await self.close_position(
                                     trade, session,
                                     reason="reversal_detected"

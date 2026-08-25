@@ -325,44 +325,78 @@ async def _thesis_exists_today(ticker: str, session_factory) -> bool | str:
         return False  # On error, don't block
 
 
-async def _is_ticker_cooled_down(ticker: str, session_factory) -> bool:
+async def _is_ticker_cooled_down(ticker: str, market_data, session_factory) -> bool:
     """
     Returns True if this ticker should be skipped this cycle due to
-    a recent signal-based no-trade decision today.
+    repeated no-trade decisions with no meaningful price change since.
 
     Rules:
-      - If ticker has 0 no-trade entries today → allow (return False)
-      - If ticker has 1 signal-based no-trade entry today → allow one retry
-      - If ticker has 2+ signal-based no-trade entries today → skip (return True)
-      - Systematic rejections (RR_TOO_LOW, etc.) are already handled by
-        _thesis_exists_today → this function only looks at NoTradeLog,
-        not TradeThesis, so there is no double-counting.
+      - 0 no-trade entries today → allow
+      - 1 no-trade entry today → allow one retry
+      - 2+ no-trade entries today → skip UNLESS price moved ≥0.5% since
+        last signal generation (checked via signal cache + live LTP)
 
-    This fires BEFORE ingestion and signal generation, so it costs zero LLM calls.
+    Price check is skipped if:
+      - Signal cache has no entry for today (signals never generated)
+      - LTP fetch fails (fails open — ticker allowed through)
+
+    Fires BEFORE ingestion and signal generation — zero LLM calls burned.
     """
     try:
         today_start = datetime.combine(today_ist(), time.min)
 
         async with session_factory() as session:
-            result = await session.execute(
+            count_result = await session.execute(
                 select(func.count(NoTradeLog.id)).where(
                     NoTradeLog.ticker == ticker,
                     NoTradeLog.cycle_date >= today_start.date(),
+                    NoTradeLog.no_trade_reason.isnot(None)
                 )
             )
-            count = result.scalar_one()
+            count = count_result.scalar()
 
         if count == 0:
-            return False  # never evaluated today - proceed
+            return False
 
         if count == 1:
             logger.debug(
                 "Ticker %s has 1 no-trade entry today - allowing one retry",
                 ticker
             )
-            return False  # one retry permitted
+            return False
 
-        # 2+ no-trade entries today - lock it out
+        # 2+ entries — only block if signal cache is still valid for today
+        # If cache is stale or missing, signals may have changed — allow through
+        async with session_factory() as session:
+            cache_result = await session.execute(
+                select(TickerSignalCache).where(
+                    TickerSignalCache.ticker == ticker
+                )
+            )
+            cache = cache_result.scalar_one_or_none()
+
+        # No cache entry — signals were never successfully generated today
+        # Nothing to compare against — block, cooldown stands
+        if cache is None or cache.last_updated_date != today_ist():
+            logger.info(
+                "Skipping %s - %d no-trade entries today, "
+                "signal conditions unlikely to have changed",
+                ticker, count
+            )
+            return True
+
+        # Cache exists for today — get current LTP and check price movement
+        current_price = await market_data.get_ltp(ticker)
+        if current_price and current_price > 0 and cache.last_signal_price:
+            price_move = abs(current_price - cache.last_signal_price) / cache.last_signal_price
+            if price_move >= _SIGNAL_CACHE_PRICE_THRESHOLD:
+                logger.info(
+                    "Cooldown override: %s — price moved %.2f%% since last signals, "
+                    "re-evaluating despite %d no-trade entries today",
+                    ticker, price_move * 100, count
+                )
+                return False
+
         logger.info(
             "Skipping %s - %d no-trade entries today, "
             "signal conditions unlikely to have changed",
@@ -375,8 +409,7 @@ async def _is_ticker_cooled_down(ticker: str, session_factory) -> bool:
             "Error checking no-trade cooldown for %s: %s - allowing through",
             ticker, str(e)
         )
-        return False  # on error, never block
-
+        return False
 
 _SIGNAL_CACHE_PRICE_THRESHOLD = 0.005  # 0.5% price move triggers regeneration
 
@@ -921,8 +954,8 @@ async def run_analysis_cycle(
                     continue
 
                 # ── Skip if ticker has exhausted signal-based retries today ──
-                if await _is_ticker_cooled_down(ticker, session_factory):
-                    tracker.skipped_thesis_exists(ticker)  # reuse existing tracker bucket
+                if await _is_ticker_cooled_down(ticker, data_ingestion_agent._market_data, session_factory):
+                    tracker.skipped_thesis_exists(ticker)  
                     continue
 
                 # ── Skip tickers with existing open positions ─────────────────
