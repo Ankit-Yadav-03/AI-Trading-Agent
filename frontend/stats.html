@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Trading Agent — Stats</title>
+  <link rel="stylesheet" href="/static/css/main.css" />
+  <style>
+    .rate-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      margin-bottom: 0;
+    }
+    .rate-card {
+      background: var(--bg-card, #1a1a2e);
+      border: 1px solid var(--border, #2a2a4a);
+      border-radius: 8px;
+      padding: 16px;
+      text-align: center;
+    }
+    .rate-card .rate-value {
+      font-size: 2rem;
+      font-weight: 700;
+      line-height: 1.1;
+      margin-bottom: 4px;
+    }
+    .rate-card .rate-label {
+      font-size: 0.72rem;
+      color: var(--text-muted, #888);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .rate-card .rate-sub {
+      font-size: 0.78rem;
+      color: var(--text-muted, #888);
+      margin-top: 2px;
+    }
+    .good  { color: var(--green,  #22c55e); }
+    .warn  { color: var(--yellow, #eab308); }
+    .bad   { color: var(--red,    #ef4444); }
+    .neutral { color: var(--text, #e0e0e0); }
+
+    .reason-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+    .signal-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .signal-card {
+      background: var(--bg-card, #1a1a2e);
+      border: 1px solid var(--border, #2a2a4a);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .signal-card .sc-ticker {
+      font-weight: 700;
+      font-size: 0.95rem;
+      margin-bottom: 6px;
+      border-bottom: 1px solid var(--border, #2a2a4a);
+      padding-bottom: 4px;
+    }
+    .signal-card .sc-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      padding: 1px 0;
+      color: var(--text-muted, #888);
+    }
+    .signal-card .sc-row span:last-child { font-weight: 600; }
+    .bull { color: var(--green,  #22c55e); }
+    .bear { color: var(--red,    #ef4444); }
+    .neut { color: var(--text-muted, #888); }
+
+    .blocked-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 4px 0;
+    }
+    .blocked-chip {
+      background: var(--bg-hover, #252540);
+      border: 1px solid var(--border, #2a2a4a);
+      border-radius: 20px;
+      padding: 4px 12px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    .blocked-chip.rank-1 { border-color: var(--red, #ef4444); color: var(--red, #ef4444); }
+    .blocked-chip.rank-2 { border-color: var(--yellow, #eab308); color: var(--yellow, #eab308); }
+    .blocked-chip.rank-3 { border-color: var(--yellow, #eab308); color: var(--yellow, #eab308); }
+
+    .log-entry {
+      border-bottom: 1px solid var(--border, #2a2a4a);
+      padding: 10px 0;
+      font-size: 0.82rem;
+    }
+    .log-entry:last-child { border-bottom: none; }
+    .log-entry .le-top {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 4px;
+    }
+    .log-entry .le-ticker { font-weight: 700; font-size: 0.9rem; }
+    .log-entry .le-date   { color: var(--text-muted, #888); }
+    .log-entry .le-reason { color: var(--text-muted, #888); margin-bottom: 4px; }
+    .log-entry .le-signals { display: flex; gap: 10px; flex-wrap: wrap; }
+    .le-sig {
+      background: var(--bg-hover, #252540);
+      border-radius: 4px;
+      padding: 2px 8px;
+      font-size: 0.75rem;
+    }
+
+    .filter-bar {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .filter-bar input, .filter-bar select {
+      background: var(--bg-card, #1a1a2e);
+      border: 1px solid var(--border, #2a2a4a);
+      border-radius: 6px;
+      padding: 6px 10px;
+      color: var(--text, #e0e0e0);
+      font-size: 0.85rem;
+    }
+    .filter-bar input:focus, .filter-bar select:focus {
+      outline: none;
+      border-color: var(--accent, #6366f1);
+    }
+    .window-tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+    .window-tab {
+      background: var(--bg-card, #1a1a2e);
+      border: 1px solid var(--border, #2a2a4a);
+      border-radius: 6px;
+      padding: 5px 14px;
+      font-size: 0.82rem;
+      cursor: pointer;
+      color: var(--text-muted, #888);
+    }
+    .window-tab.active {
+      background: var(--accent, #6366f1);
+      border-color: var(--accent, #6366f1);
+      color: #fff;
+    }
+    .verdict-banner {
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      margin-bottom: 16px;
+      font-weight: 500;
+    }
+    .verdict-banner.over-filtering {
+      background: rgba(239,68,68,0.12);
+      border: 1px solid rgba(239,68,68,0.35);
+      color: var(--red, #ef4444);
+    }
+    .verdict-banner.healthy {
+      background: rgba(34,197,94,0.10);
+      border: 1px solid rgba(34,197,94,0.30);
+      color: var(--green, #22c55e);
+    }
+    .verdict-banner.watch {
+      background: rgba(234,179,8,0.10);
+      border: 1px solid rgba(234,179,8,0.30);
+      color: var(--yellow, #eab308);
+    }
+  </style>
+</head>
+<body>
+  <nav class="navbar">
+    <span class="brand">⚡ AI Trading Agent</span>
+    <div class="nav-links">
+      <a href="/">Dashboard</a>
+      <a href="/thesis">Theses</a>
+      <a href="/trades">Trades</a>
+      <a href="/watchlist">Watchlist</a>
+      <a href="/stats" class="active">Stats</a>
+      <a href="/cycles">Cycles</a>
+    </div>
+    <span id="ws-status" class="ws-dot disconnected" title="WebSocket"></span>
+  </nav>
+
+  <main class="container">
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+      <h1 style="margin:0; font-size:1.3rem;">System Stats &amp; No-Trade Journal</h1>
+      <button class="btn btn-sm" onclick="loadStats()">↻ Refresh</button>
+    </div>
+
+    <!-- Window selector -->
+    <div class="window-tabs">
+      <button class="window-tab active" onclick="setWindow(7,this)">7d</button>
+      <button class="window-tab" onclick="setWindow(14,this)">14d</button>
+      <button class="window-tab" onclick="setWindow(30,this)">30d</button>
+      <button class="window-tab" onclick="setWindow(90,this)">90d</button>
+    </div>
+
+    <!-- Verdict banner -->
+    <div id="verdict-banner" class="verdict-banner watch" style="display:none;"></div>
+
+    <!-- Top rate cards -->
+    <section class="card" style="margin-bottom:16px;">
+      <h2>Signal Health</h2>
+      <div class="rate-grid" id="rate-grid">
+        <div class="empty-state">Loading…</div>
+      </div>
+    </section>
+
+    <div class="two-col">
+      <!-- No-trade reasons -->
+      <section class="card">
+        <h2>No-Trade Reasons</h2>
+        <table class="data-table reason-table">
+          <thead><tr><th>Reason</th><th>Count</th></tr></thead>
+          <tbody id="reason-body"><tr><td colspan="2" class="empty-state">Loading…</td></tr></tbody>
+        </table>
+      </section>
+
+      <!-- Most blocked tickers -->
+      <section class="card">
+        <h2>Most Blocked Tickers</h2>
+        <div id="blocked-list" class="blocked-list">
+          <div class="empty-state">Loading…</div>
+        </div>
+
+        <h2 style="margin-top:20px;">Signal Agreement</h2>
+        <table class="data-table reason-table">
+          <thead><tr><th>Agreement</th><th>Count</th></tr></thead>
+          <tbody id="agreement-body"><tr><td colspan="2" class="empty-state">Loading…</td></tr></tbody>
+        </table>
+      </section>
+    </div>
+
+    <!-- Signal distribution per ticker -->
+    <section class="card">
+      <h2>Signal Distribution by Ticker</h2>
+      <div class="signal-grid" id="signal-grid">
+        <div class="empty-state">Loading…</div>
+      </div>
+    </section>
+
+    <!-- No-trade log with filters -->
+    <section class="card">
+      <h2>No-Trade Log</h2>
+      <div class="filter-bar">
+        <input id="filter-ticker" type="text" placeholder="Filter ticker…" oninput="applyFilters()" />
+        <input id="filter-reason" type="text" placeholder="Filter reason…" oninput="applyFilters()" />
+        <select id="filter-bias" onchange="applyFilters()">
+          <option value="">All biases</option>
+          <option value="bullish">Any bullish</option>
+          <option value="bearish">Any bearish</option>
+          <option value="neutral">All neutral</option>
+        </select>
+      </div>
+      <div id="log-list"><div class="empty-state">Loading…</div></div>
+    </section>
+  </main>
+
+  <script src="/static/js/ws.js"></script>
+  <script>
+    let _currentWindow = 7;
+    let _allLogEntries = [];
+
+    function setWindow(days, btn) {
+      _currentWindow = days;
+      document.querySelectorAll('.window-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      loadStats();
+    }
+
+    async function loadStats() {
+      try {
+        const res = await fetch(`/api/v1/stats?days=${_currentWindow}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = await res.json();
+        renderStats(d);
+      } catch (e) {
+        console.error('Stats fetch failed:', e);
+      }
+    }
+
+    function renderStats(d) {
+      renderVerdict(d);
+      renderRates(d);
+      renderReasons(d.no_trade_by_reason || {});
+      renderAgreement(d.signal_agreement_distribution || {});
+      renderBlocked(d.most_blocked_tickers || []);
+      renderSignalGrid(d.signal_distribution_7d || {});
+      _allLogEntries = d.recent_no_trade_log || [];
+      applyFilters();
+    }
+
+    function renderVerdict(d) {
+      const banner = document.getElementById('verdict-banner');
+      const rate = d.thesis_generation_rate || 0;
+      banner.style.display = 'block';
+      if (rate < 0.05) {
+        banner.className = 'verdict-banner over-filtering';
+        banner.textContent = `⚠ Over-filtering: only ${(rate*100).toFixed(1)}% of cycles produce a thesis. Check signal quality and risk rules.`;
+      } else if (rate < 0.15) {
+        banner.className = 'verdict-banner watch';
+        banner.textContent = `◎ Thesis rate ${(rate*100).toFixed(1)}% — conservative but plausible. Monitor signal distribution.`;
+      } else {
+        banner.className = 'verdict-banner healthy';
+        banner.textContent = `✓ Thesis rate ${(rate*100).toFixed(1)}% — healthy signal generation.`;
+      }
+    }
+
+    function renderRates(d) {
+      const pnl = d.portfolio_pnl;
+      const pnlClass = pnl == null ? 'neutral' : pnl >= 0 ? 'good' : 'bad';
+      const pnlStr = pnl == null ? '—' : `₹${pnl.toFixed(2)}`;
+
+      const cards = [
+        {
+          label: 'Thesis Rate',
+          value: pct(d.thesis_generation_rate),
+          cls: rateClass(d.thesis_generation_rate, 0.05, 0.15),
+          sub: `${d.total_thesis_generated} of ${d.total_no_trade_decisions + d.total_thesis_generated} cycles`
+        },
+        {
+          label: 'Risk Block Rate',
+          value: pct(d.risk_block_rate),
+          cls: rateClass(1 - d.risk_block_rate, 0.3, 0.7),
+          sub: 'of no-trade decisions'
+        },
+        {
+          label: 'Earnings Blackout',
+          value: pct(d.earnings_blackout_rate),
+          cls: 'neutral',
+          sub: 'of no-trade decisions'
+        },
+        {
+          label: 'No-Trade Total',
+          value: d.total_no_trade_decisions,
+          cls: 'neutral',
+          sub: `last ${d.window_days} days`
+        },
+        {
+          label: 'Open Positions',
+          value: d.open_positions ?? '—',
+          cls: 'neutral',
+          sub: ''
+        },
+      ];
+
+      document.getElementById('rate-grid').innerHTML = cards.map(c => `
+        <div class="rate-card">
+          <div class="rate-value ${c.cls}">${c.value}</div>
+          <div class="rate-label">${c.label}</div>
+          ${c.sub ? `<div class="rate-sub">${c.sub}</div>` : ''}
+        </div>
+      `).join('');
+    }
+
+    function renderReasons(reasons) {
+      const entries = Object.entries(reasons).sort((a,b) => b[1]-a[1]);
+      if (!entries.length) {
+        document.getElementById('reason-body').innerHTML = '<tr><td colspan="2" class="empty-state">No data</td></tr>';
+        return;
+      }
+      document.getElementById('reason-body').innerHTML = entries.map(([k, v]) =>
+        `<tr><td>${k.replace(/_/g,' ')}</td><td>${v}</td></tr>`
+      ).join('');
+    }
+
+    function renderAgreement(dist) {
+      const entries = Object.entries(dist).sort((a,b) => b[1]-a[1]);
+      if (!entries.length) {
+        document.getElementById('agreement-body').innerHTML = '<tr><td colspan="2" class="empty-state">No data</td></tr>';
+        return;
+      }
+      document.getElementById('agreement-body').innerHTML = entries.map(([k,v]) =>
+        `<tr><td>${k}</td><td>${v}</td></tr>`
+      ).join('');
+    }
+
+    function renderBlocked(tickers) {
+      if (!tickers.length) {
+        document.getElementById('blocked-list').innerHTML = '<div class="empty-state">No data</div>';
+        return;
+      }
+      document.getElementById('blocked-list').innerHTML = tickers.map((t, i) =>
+        `<span class="blocked-chip rank-${i+1}">${i+1}. ${t}</span>`
+      ).join('');
+    }
+
+    function renderSignalGrid(dist) {
+      const tickers = Object.keys(dist);
+      if (!tickers.length) {
+        document.getElementById('signal-grid').innerHTML = '<div class="empty-state">No data yet</div>';
+        return;
+      }
+      document.getElementById('signal-grid').innerHTML = tickers.map(ticker => {
+        const signals = dist[ticker];
+        const rows = Object.entries(signals)
+          .sort((a,b) => b[1]-a[1])
+          .map(([sig, cnt]) => {
+            const cls = sig.includes('bullish') ? 'bull' : sig.includes('bearish') ? 'bear' : 'neut';
+            return `<div class="sc-row"><span>${sig.replace(/_/g,' ')}</span><span class="${cls}">${cnt}</span></div>`;
+          }).join('');
+        return `
+          <div class="signal-card">
+            <div class="sc-ticker">${ticker}</div>
+            ${rows}
+          </div>`;
+      }).join('');
+    }
+
+    function applyFilters() {
+      const tf = (document.getElementById('filter-ticker').value || '').toUpperCase();
+      const rf = (document.getElementById('filter-reason').value || '').toLowerCase();
+      const bf = document.getElementById('filter-bias').value;
+
+      let entries = _allLogEntries;
+      if (tf) entries = entries.filter(e => (e.ticker || '').includes(tf));
+      if (rf) entries = entries.filter(e => (e.no_trade_reason || '').toLowerCase().includes(rf));
+      if (bf === 'bullish') entries = entries.filter(e => [e.tech_bias, e.fund_bias, e.macro_bias].includes('bullish'));
+      if (bf === 'bearish') entries = entries.filter(e => [e.tech_bias, e.fund_bias, e.macro_bias].includes('bearish'));
+      if (bf === 'neutral') entries = entries.filter(e =>
+        e.tech_bias === 'neutral' && e.fund_bias === 'neutral' && e.macro_bias === 'neutral'
+      );
+
+      renderLog(entries);
+    }
+
+    function renderLog(entries) {
+      if (!entries.length) {
+        document.getElementById('log-list').innerHTML = '<div class="empty-state">No entries match filters</div>';
+        return;
+      }
+      document.getElementById('log-list').innerHTML = entries.map(e => {
+        const signals = [
+          e.tech_bias  ? `<span class="le-sig ${biasClass(e.tech_bias)}">T: ${e.tech_bias} ${confStr(e.tech_conf)}</span>` : '',
+          e.fund_bias  ? `<span class="le-sig ${biasClass(e.fund_bias)}">F: ${e.fund_bias} ${confStr(e.fund_conf)}</span>` : '',
+          e.macro_bias ? `<span class="le-sig ${biasClass(e.macro_bias)}">M: ${e.macro_bias} ${confStr(e.macro_conf)}</span>` : '',
+        ].filter(Boolean).join('');
+        const dateStr = e.cycle_date || (e.created_at ? e.created_at.slice(0,10) : '—');
+        const reason = e.no_trade_reason || '—';
+        const wouldIf = e.would_trade_if ? `<div style="color:var(--text-muted,#888);font-size:0.75rem;margin-top:3px;">Would trade if: ${e.would_trade_if}</div>` : '';
+        return `
+          <div class="log-entry">
+            <div class="le-top">
+              <span class="le-ticker">${e.ticker}</span>
+              <span class="le-date">${dateStr}</span>
+            </div>
+            <div class="le-reason">${reason}</div>
+            <div class="le-signals">${signals}</div>
+            ${wouldIf}
+          </div>`;
+      }).join('');
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+    function pct(v) { return v == null ? '—' : `${(v*100).toFixed(1)}%`; }
+    function confStr(v) { return v != null ? `(${(v*100).toFixed(0)}%)` : ''; }
+    function biasClass(b) { return b === 'bullish' ? 'bull' : b === 'bearish' ? 'bear' : 'neut'; }
+    function rateClass(v, lo, hi) {
+      if (v == null) return 'neutral';
+      if (v >= hi) return 'good';
+      if (v >= lo) return 'warn';
+      return 'bad';
+    }
+
+    // Load on page open
+    loadStats();
+  </script>
+</body>
+</html>

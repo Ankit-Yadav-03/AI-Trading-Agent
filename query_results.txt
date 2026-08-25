@@ -1,0 +1,100 @@
+
+Query 1: SELECT * FROM paper_positions ;
+   ('a26094b6-af94-4d7f-9aaa-683cdf1d3330', 'BAJAJFINSV', 'NSE_EQ|INE918I01026', 'long', 5, 2012.53, 2001.7, -54.15, 1943.26, 2138.93, '2026-08-07 05:35:52.664380', '2026-08-24 15:28:53.207301', 'c8a1fa86-a3c1-42a6-bf32-ea5e08f3b756', None, 2012.53, 0.033935, 0, None, 0)
+   ('11f38738-05a8-436c-8e58-150c2d9049e5', 'HINDALCO', 'NSE_EQ|INE038A01020', 'long', 2, 1052.98, 1058.5, 11.04, 1018.34, 1117.64, '2026-08-10 08:12:50.702777', '2026-08-24 15:28:53.524327', 'c92d9d93-9637-4775-8de7-d2380dd6e1d7', None, 1057.75, 0.032897, 0, None, 1)
+   ('5e470824-5678-4138-bbe4-ba50ac815a18', 'BHARTIARTL', 'NSE_EQ|INE397D01024', 'long', 9, 1989.96, 1935.0, -494.64, 1932.27, 2097.65, '2026-08-17 07:06:20.140829', '2026-08-24 15:28:53.850110', '0b321f29-131f-4e8f-a1fa-66676fab629b', None, 1989.96, 0.028991, 0, None, 1)
+
+Query 2: SELECT * FROM paper_orders WHERE DATE(placed_at) = '2026-08-24';
+   ('e9a8de0f-f2d3-4770-bf51-654fe2694200', 'BAJAJ-AUTO', 'NSE_EQ|INE917I01010', 'limit', 'sell', 1, 11759.43, 11753.55, 'filled', None, 1940.36, 13693.91, 464.41, '2026-08-24 09:15:46.735828', '2026-08-24 09:15:46.735828', None)
+   ('cbd9f045-f6a8-430a-a082-aec3981a9308', 'HCLTECH', 'NSE_EQ|INE860A01027', 'limit', 'sell', 14, 1305.48, 1304.83, 'filled', None, 13693.91, 31961.53, -838.18, '2026-08-24 09:15:55.230928', '2026-08-24 09:15:55.230928', None)
+   ('be67452a-08fd-4ad9-8461-2d6f12068ede', 'INFY', 'NSE_EQ|INE009A01021', 'limit', 'sell', 17, 1127.74, 1127.18, 'filled', None, 31961.53, 51123.59, -810.05, '2026-08-24 09:16:01.523688', '2026-08-24 09:16:01.523688', None)
+   ('75acd2ac-1c86-4c96-acff-fd249c090012', 'HEROMOTOCO', 'NSE_EQ|INE158A01026', 'limit', 'sell', 3, 5695.59, 5692.74, 'filled', None, 51123.59, 68201.81, 112.89, '2026-08-24 09:16:08.706013', '2026-08-24 09:16:08.706013', None)
+
+Query 3: SELECT * FROM trade_theses WHERE DATE(created_at) = '2026-08-24';
+   (No results)
+
+Query 4: SELECT * FROM signals WHERE DATE(generated_at) = '2026-08-24';
+   (No results)
+
+Query 5: SELECT * FROM watchlist ;
+   ('RELIANCE', '2026-07-16 17:10:05.743341', 0, 'Energy', 'Reliance Industries')
+   ('INFY', '2026-07-16 17:10:05.743341', 1, 'Technology', 'Infosys')
+   ('HDFCBANK', '2026-07-16 17:10:05.743341', 0, 'Financials', 'HDFC Bank')
+   ('ICICIBANK', '2026-07-16 17:10:05.759084', 0, 'Financials', 'ICICI Bank')
+   ('SBIN', '2026-07-16 17:10:05.759084', 0, 'Financials', 'State Bank of India')
+   ('SUNPHARMA', '2026-07-23 07:11:26.074813', 0, 'Healthcare', 'Sun Pharmaceutical')
+   ('LT', '2026-07-23 07:11:26.074813', 1, 'Industrials', 'Larsen & Toubro')
+   ('ADANIPORTS', '2026-07-23 07:11:26.081783', 0, 'Industrials', 'Adani Ports & SEZ')
+   ('TITAN', '2026-07-23 07:11:26.083361', 1, 'Consumer', 'Titan Company')
+   ('KOTAKBANK', '2026-07-23 19:46:25.979781', 0, 'Financials', 'Kotak Mahindra Bank')
+   ('AXISBANK', '2026-07-23 19:46:25.979781', 0, 'Financials', 'Axis Bank')
+   ('BAJFINANCE', '2026-07-23 19:46:25.979781', 1, 'Financials', 'Bajaj Finance')
+   ('BAJAJFINSV', '2026-07-23 19:46:25.979781', 0, 'Financials', 'Bajaj Finserv')
+   ('TCS', '2026-07-23 19:46:25.979781', 0, 'Technology', 'Tata Consultancy Services')
+   ('WIPRO', '2026-07-23 19:46:25.979781', 0, 'Technology', 'Wipro')
+   ('HCLTECH', '2026-07-23 19:46:25.979781', 0, 'Technology', 'HCL Technologies')
+   ('TECHM', '2026-07-23 19:46:25.979781', 0, 'Technology', 'Tech Mahindra')
+   ('ONGC', '2026-07-23 19:46:25.979781', 1, 'Energy', 'Oil and Natural Gas Corporation')
+   ('POWERGRID', '2026-07-23 19:46:25.979781', 1, 'Energy', 'Power Grid Corporation')
+   ('NTPC', '2026-07-23 19:46:25.979781', 0, 'Energy', 'NTPC')
+   ('ADANIGREEN', '2026-07-23 19:46:25.979781', 0, 'Energy', 'Adani Green Energy')
+   ('TATAMOTORS', '2026-07-23 19:46:25.979781', 0, 'Automobile', 'Tata Motors')
+   ('MARUTI', '2026-07-23 19:46:25.979781', 0, 'Automobile', 'Maruti Suzuki')
+   ('EICHERMOT', '2026-07-23 19:46:25.979781', 0, 'Automobile', 'Eicher Motors')
+   ('HEROMOTOCO', '2026-07-23 19:46:25.979781', 1, 'Automobile', 'Hero MotoCorp')
+   ('M&M', '2026-07-23 19:46:25.979781', 0, 'Automobile', 'Mahindra and Mahindra')
+   ('DRREDDY', '2026-07-23 19:46:25.979781', 0, 'Healthcare', 'Dr Reddys Laboratories')
+   ('CIPLA', '2026-07-23 19:46:25.979781', 0, 'Healthcare', 'Cipla')
+   ('APOLLOHOSP', '2026-07-23 19:46:25.979781', 0, 'Healthcare', 'Apollo Hospitals')
+   ('DIVISLAB', '2026-07-23 19:46:25.979781', 1, 'Healthcare', "Divi's Laboratories")
+   ('HINDUNILVR', '2026-07-23 19:46:25.979781', 1, 'Consumer', 'Hindustan Unilever')
+   ('NESTLEIND', '2026-07-23 19:46:25.979781', 0, 'Consumer', 'Nestle India')
+   ('BRITANNIA', '2026-07-23 19:46:25.979781', 0, 'Consumer', 'Britannia Industries')
+   ('TATACONSUM', '2026-07-23 19:46:25.980492', 0, 'Consumer', 'Tata Consumer Products')
+   ('SIEMENS', '2026-07-23 19:46:25.980492', 0, 'Industrials', 'Siemens')
+   ('ABB', '2026-07-23 19:46:25.980492', 0, 'Industrials', 'ABB India')
+   ('TATASTEEL', '2026-07-23 19:46:25.980492', 0, 'Metals', 'Tata Steel')
+   ('JSWSTEEL', '2026-07-23 19:46:25.980492', 1, 'Metals', 'JSW Steel')
+   ('HINDALCO', '2026-07-23 19:46:25.980492', 1, 'Metals', 'Hindalco Industries')
+   ('VEDL', '2026-07-23 19:46:25.980492', 0, 'Metals', 'Vedanta')
+   ('COALINDIA', '2026-07-23 19:46:25.980492', 1, 'Metals', 'Coal India')
+   ('BHARTIARTL', '2026-07-23 19:46:25.980492', 0, 'Telecom', 'Bharti Airtel')
+   ('ULTRACEMCO', '2026-07-23 19:46:25.980492', 0, 'Infrastructure', 'UltraTech Cement')
+   ('GRASIM', '2026-07-23 19:46:25.980492', 1, 'Infrastructure', 'Grasim Industries')
+   ('DLF', '2026-07-23 19:46:25.980492', 0, 'Infrastructure', 'DLF')
+   ('ASIANPAINT', '2026-07-23 19:46:25.980492', 0, 'Consumer', 'Asian Paints')
+   ('ITC', '2026-07-23 19:46:25.980492', 1, 'Consumer', 'ITC')
+   ('BAJAJ-AUTO', '2026-07-23 19:46:25.980492', 0, 'Automobile', 'Bajaj Auto')
+   ('BPCL', '2026-07-23 19:46:25.980492', 0, 'Energy', 'Bharat Petroleum')
+   ('INDUSINDBK', '2026-07-23 19:46:25.980492', 0, 'Financials', 'IndusInd Bank')
+   ('TMPV', '2026-07-25 16:45:28.725376', 0, 'Automobile', 'Tata Motors')
+
+Query 6: SELECT * FROM quota_usage WHERE DATE(last_updated) = '2026-08-24';
+   ('d0100125-cf5d-4cff-bea7-65fb4e8a1f84', 'nvidia', 0, 0, '2026-08-24', '2026-08-24 08:30:52.400169')
+   ('0fb238bb-cce9-479d-b213-b70d626b510c', 'gemini', 4363, 0, '2026-08-24', '2026-08-24 09:16:08.370635')
+   ('565edc63-46c4-4e01-97be-39775bd62b3d', 'azure', 0, 0, '2026-08-24', '2026-08-24 08:30:52.400169')
+   ('fcd915c7-263a-4ef5-a81f-3da25f82ae48', 'ollama', 1337, 0, '2026-08-24', '2026-08-24 09:32:42.218110')
+
+Query 7: SELECT * FROM trades WHERE DATE(closed_at) = '2026-08-24';
+   ('2fa588b7-09c6-460c-a2e3-0567ab28a0b7', '8185b762-f688-4e28-8be6-2b5a17e83082', 'BAJAJ-AUTO', 'long', 11283.5, 11759.43, 1, 14.362842022899999, 392.33, 475.93, 'closed', 'india', '06c773b8-bad3-4523-a8f8-78f0eb53b293', '715e8900-d6a7-4ede-9772-3f95aa47d2f0', 31, '2026-07-24 07:25:31.501404', '2026-08-24 09:15:46.900729', 'scale_out', 1, 0.03477042444990785, 11783.0, 0.033362, None, 0, 1)
+   ('a341f83d-329d-424d-aff4-6728c6f491c6', 'f564bb13-dcc0-4be2-8c01-354ed66b9c5e', 'HCLTECH', 'long', 1364.02, 1305.48, 14, 22.618516689999996, -842.18, -819.56, 'closed', 'india', 'dd09d2d7-919b-4e08-ac9e-92f3800e2c79', '54ded7c1-eb2a-44b2-9b66-06937dc73fc3', 25, '2026-07-30 06:10:42.920544', '2026-08-24 09:15:55.302417', 'reversal_detected', 1, -0.044101705499186204, 1364.02, 0.053826, None, 0, 0)
+   ('2a76daa4-9f30-452e-81fe-61946a9363f5', '0ccc4eb3-c10b-4ff3-8634-5264f14750b5', 'INFY', 'long', 1174.24, 1127.74, 17, 23.712845579800003, -814.21, -790.5, 'closed', 'india', '3a8cb32b-7d82-4e78-9b72-2b2bb6543fab', 'c3b894c7-4ed8-467a-aeac-f9da7a1081ed', 25, '2026-07-30 08:04:09.958549', '2026-08-24 09:16:01.564726', 'reversal_detected', 1, -0.04078797628202071, 1174.24, 0.059886, None, 0, 0)
+   ('c6217645-5639-4c2d-9b66-d99b88e9c86f', '31e0122a-6260-4d0a-9f01-13d712dcb73a', 'HEROMOTOCO', 'long', 5652.28, 5695.59, 3, 20.9760399033, 92.61, 129.93, 'closed', 'india', '70aad564-fca8-4e25-aed3-c4f57cb6a8ef', 'd9fe8686-f2de-4e42-a21c-fe0650a4c0dd', 18, '2026-08-06 05:30:50.910676', '2026-08-24 09:16:08.744168', 'reversal_detected', 1, 0.0054615639519035395, 5806.0, 0.032086, None, 0, 0)
+
+Query 8: SELECT * FROM no_trade_log WHERE DATE(created_at) = '2026-08-24';
+   (No results)
+
+Query 9: SELECT * FROM cycle_summaries WHERE DATE(started_at) = '2026-08-24';
+   ('727eed78-b4b2-48cf-945d-929a89e1b9eb', '2026-08-24 09:30:47.510669', '2026-08-24 09:33:01.832057', 134.3, 'sideways', 'neutral', 'low', 24252.0, -542.71, 2124.14, 'mixed_fii_sell_dii_buy', 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'HINDALCO', None, None, None, 97905.11, 68201.81, 3)
+   ('f2f7c27a-e705-459f-9d4a-1241c06684c2', '2026-08-24 10:06:29.630993', '2026-08-24 10:08:34.267086', 124.6, 'sideways', 'neutral', 'low', 24252.0, -542.71, 2124.14, 'mixed_fii_sell_dii_buy', 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'HINDALCO', None, None, None, 97891.11, 68201.81, 3)
+   ('b23d6bee-d75a-4705-9bf2-ce0ba908cd08', '2026-08-24 10:30:47.399574', '2026-08-24 10:32:53.922225', 126.5, 'sideways', 'neutral', 'low', 24252.0, -542.71, 2124.14, 'mixed_fii_sell_dii_buy', 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'HINDALCO', None, None, None, 97901.11, 68201.81, 3)
+   ('7fea94a4-e522-4896-bfe9-f2a0c388e38e', '2026-08-24 11:30:47.395750', '2026-08-24 11:32:56.352716', 129.0, 'sideways', 'neutral', 'low', 24252.0, -542.71, 2124.14, 'mixed_fii_sell_dii_buy', 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'HINDALCO', None, None, None, 97815.31, 68201.81, 3)
+   ('2c41dae8-3032-4e7b-905d-e501d31305e2', '2026-08-24 12:30:47.432542', '2026-08-24 12:32:54.172338', 126.7, 'sideways', 'neutral', 'low', 24252.0, -542.71, 2124.14, 'mixed_fii_sell_dii_buy', 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'HINDALCO', None, None, None, 97783.91, 68201.81, 3)
+   ('83aae31d-2c30-43c4-9178-2da5cd60d15e', '2026-08-24 13:30:47.459376', '2026-08-24 13:32:52.264394', 124.8, 'sideways', 'neutral', 'low', 24252.0, -542.71, 2124.14, 'mixed_fii_sell_dii_buy', 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'HINDALCO', None, None, None, 97728.51, 68201.81, 3)
+   ('e50196c2-b0e3-447e-a6fd-84c3af95b00e', '2026-08-24 14:30:47.438193', '2026-08-24 14:32:53.834106', 126.4, 'sideways', 'neutral', 'low', 24252.0, -542.71, 2124.14, 'mixed_fii_sell_dii_buy', 14, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 'HINDALCO', None, None, None, 97728.21, 68201.81, 3)
+
+Query 10: SELECT * FROM execution_logs WHERE DATE(logged_at) = '2026-08-24';
+   ('eeec9cba-3306-4f06-b819-206778cc7401', '2fa588b7-09c6-460c-a2e3-0567ab28a0b7', '8185b762-f688-4e28-8be6-2b5a17e83082', 'BAJAJ-AUTO', 'exit_limit', 'a22af7ed-bdb5-4ecb-b442-983e7949435e', 'long', 'sell', 1, 11759.43, 11759.43, 11753.55, -0.05, 'filled', 1, 'paper', 'india', 'close_reason=scale_out net_pnl=392.33', '2026-08-24 09:15:46.900729', '2026-08-24 09:15:46.914620')
+   ('2d99bf1e-f809-4280-9c79-cc6f22e5e898', 'a341f83d-329d-424d-aff4-6728c6f491c6', 'f564bb13-dcc0-4be2-8c01-354ed66b9c5e', 'HCLTECH', 'exit_limit', '892e335b-a87a-4326-afc2-50a4ed162b79', 'long', 'sell', 14, 1305.48, 1305.48, 1304.83, -0.0498, 'filled', 14, 'paper', 'india', 'close_reason=reversal_detected net_pnl=-842.18', '2026-08-24 09:15:55.302417', '2026-08-24 09:15:55.310353')
+   ('249a893c-223b-4e76-ac8e-60c3a5c5ea75', '2a76daa4-9f30-452e-81fe-61946a9363f5', '0ccc4eb3-c10b-4ff3-8634-5264f14750b5', 'INFY', 'exit_limit', '34ed1e90-a642-4294-b6e1-772f8c59a207', 'long', 'sell', 17, 1127.74, 1127.74, 1127.18, -0.0497, 'filled', 17, 'paper', 'india', 'close_reason=reversal_detected net_pnl=-814.21', '2026-08-24 09:16:01.564726', '2026-08-24 09:16:01.580790')
+   ('6f657f3d-8630-4ce2-a731-4d8526bbd87b', 'c6217645-5639-4c2d-9b66-d99b88e9c86f', '31e0122a-6260-4d0a-9f01-13d712dcb73a', 'HEROMOTOCO', 'exit_limit', '5424bf3a-9e70-4bb4-b674-98997a742abb', 'long', 'sell', 3, 5695.59, 5695.59, 5692.74, -0.05, 'filled', 3, 'paper', 'india', 'close_reason=reversal_detected net_pnl=92.61', '2026-08-24 09:16:08.744168', '2026-08-24 09:16:08.759997')

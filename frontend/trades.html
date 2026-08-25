@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Trading Agent — Trades</title>
+  <link rel="stylesheet" href="/static/css/main.css" />
+</head>
+<body>
+  <nav class="navbar">
+    <span class="brand">⚡ AI Trading Agent</span>
+    <div class="nav-links">
+      <a href="/">Dashboard</a>
+      <a href="/thesis">Theses</a>
+      <a href="/trades" class="active">Trades</a>
+      <a href="/watchlist">Watchlist</a>
+      <a href="/stats">Stats</a>
+      <a href="/cycles">Cycles</a>
+    </div>
+    <span id="ws-status" class="ws-dot disconnected" title="WebSocket"></span>
+  </nav>
+
+  <main class="container">
+    <div id="alert-bar" class="alert-bar hidden"></div>
+
+    <div class="page-header">
+      <h1>Trades</h1>
+      <div class="tab-bar">
+        <button class="tab active" onclick="switchTab('open')">Open</button>
+        <button class="tab" onclick="switchTab('closed')">History</button>
+      </div>
+    </div>
+
+    <!-- Open Trades -->
+    <div id="tab-open">
+      <div id="open-trades-list">
+        <div class="empty-state loading-pulse">Loading open trades…</div>
+      </div>
+    </div>
+
+    <!-- Closed Trades -->
+    <div id="tab-closed" class="hidden">
+      <div class="filter-bar">
+        <select id="filter-outcome" onchange="loadClosed()">
+          <option value="">All outcomes</option>
+          <option value="win">Win</option>
+          <option value="loss">Loss</option>
+        </select>
+        <input id="filter-ticker" type="text" placeholder="Filter by ticker…" oninput="loadClosed()" maxlength="10" />
+      </div>
+      <div id="closed-trades-list">
+        <div class="empty-state">Select tab to load.</div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/static/js/ws.js"></script>
+  <script src="/static/js/trades.js"></script>
+</body>
+</html>

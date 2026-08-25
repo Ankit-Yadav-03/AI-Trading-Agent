@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Trading Agent — Cycle History</title>
+  <link rel="stylesheet" href="/static/css/main.css" />
+</head>
+<body>
+  <nav class="navbar">
+    <span class="brand">⚡ AI Trading Agent</span>
+    <div class="nav-links">
+      <a href="/">Dashboard</a>
+      <a href="/thesis">Theses</a>
+      <a href="/trades">Trades</a>
+      <a href="/watchlist">Watchlist</a>
+      <a href="/stats">Stats</a>
+      <a href="/cycles" class="active">Cycles</a>
+    </div>
+    <span id="ws-status" class="ws-dot disconnected" title="WebSocket"></span>
+  </nav>
+
+  <main class="container">
+    <div id="alert-bar" class="alert-bar hidden"></div>
+
+    <!-- Page header + refresh -->
+    <div class="page-header">
+      <h1>Cycle History</h1>
+      <span id="last-updated" class="muted"></span>
+      <button class="btn btn-ghost btn-sm" onclick="loadCycles()" style="margin-left:auto">↻ Refresh</button>
+    </div>
+
+    <!-- Latest cycle snapshot -->
+    <div class="card-row" id="latest-metrics">
+      <div class="metric-card">
+        <div class="metric-label">Market Regime</div>
+        <div class="metric-value" id="m-regime">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">NIFTY</div>
+        <div class="metric-value" id="m-nifty">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">FII Net</div>
+        <div class="metric-value" id="m-fii">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">DII Net</div>
+        <div class="metric-value" id="m-dii">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Last Duration</div>
+        <div class="metric-value" id="m-duration">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Cycles Today</div>
+        <div class="metric-value" id="m-count">—</div>
+      </div>
+    </div>
+
+    <!-- Today's totals -->
+    <div class="card-row" style="margin-top:12px" id="today-metrics">
+      <div class="metric-card">
+        <div class="metric-label">Tickers Processed</div>
+        <div class="metric-value" id="t-processed">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Theses Generated</div>
+        <div class="metric-value pos" id="t-theses">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Approved</div>
+        <div class="metric-value pos" id="t-approved">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">No Trade</div>
+        <div class="metric-value muted" id="t-notrade">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Skip (Positions)</div>
+        <div class="metric-value muted" id="t-skip-pos">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Skip (Earnings)</div>
+        <div class="metric-value muted" id="t-skip-earn">—</div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <!-- Last cycle breakdown -->
+      <section class="card">
+        <h2>Last Cycle — Ticker Breakdown</h2>
+        <div id="ticker-breakdown">
+          <div class="empty-state">No cycle data yet</div>
+        </div>
+      </section>
+
+      <!-- Institutional flow -->
+      <section class="card">
+        <h2>Institutional Flow — Today</h2>
+        <div id="flow-panel">
+          <div class="empty-state">No flow data yet</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Cycle history table -->
+    <section class="card">
+      <h2>All Cycles</h2>
+      <table class="data-table" id="cycle-table">
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Regime</th>
+            <th>Bias</th>
+            <th>NIFTY</th>
+            <th>FII</th>
+            <th>DII</th>
+            <th>Processed</th>
+            <th>Theses</th>
+            <th>Approved</th>
+            <th>Blocked</th>
+            <th>No Trade</th>
+            <th>Skip Pos</th>
+            <th>Skip Earn</th>
+            <th>Duration</th>
+          </tr>
+        </thead>
+        <tbody id="cycle-body">
+          <tr><td colspan="14" class="empty-state">No cycles yet</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/static/js/ws.js"></script>
+  <script src="/static/js/cycles.js"></script>
+</body>
+</html>

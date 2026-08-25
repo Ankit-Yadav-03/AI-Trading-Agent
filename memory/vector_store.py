@@ -1,0 +1,189 @@
+"""
+memory/vector_store.py — ChromaDB wrapper for all RAG operations.
+Market-filtered retrieval ensures US memories don't contaminate Indian trading.
+Embedded, no separate server process.
+"""
+import logging
+import os
+from typing import Optional
+
+import chromadb
+from chromadb.config import Settings as ChromaSettings
+
+from memory.schemas import TradeMemory
+
+logger = logging.getLogger(__name__)
+
+_CHROMA_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(__file__)), "storage", "chroma"
+)
+_COLLECTION_NAME = "trade_memories"
+_N_RESULTS_DEFAULT = 5
+
+
+class VectorStore:
+    """
+    ChromaDB wrapper for trade memory storage and retrieval.
+    All write operations include market metadata for filtered retrieval.
+    All read operations filter by current market to prevent cross-market pollution.
+    """
+
+    def __init__(self):
+        os.makedirs(_CHROMA_PATH, exist_ok=True)
+        self._client = chromadb.PersistentClient(
+            path=_CHROMA_PATH,
+            settings=ChromaSettings(anonymized_telemetry=False)
+        )
+        self._collection = self._client.get_or_create_collection(
+            name=_COLLECTION_NAME,
+            metadata={"hnsw:space": "cosine"}
+        )
+        logger.info(
+            "VectorStore initialized at %s. Collection '%s' has %d documents.",
+            _CHROMA_PATH, _COLLECTION_NAME, self._collection.count()
+        )
+
+    def store_memory(self, memory: TradeMemory) -> bool:
+        """
+        Store a trade memory in ChromaDB.
+        Returns True if stored successfully.
+        """
+        try:
+            # Use trade_id as the document ID — idempotent
+            self._collection.upsert(
+                ids=[memory.trade_id],
+                documents=[memory.embedded_text],
+                metadatas=[memory.metadata]
+            )
+            logger.info(
+                "Trade memory stored: trade_id=%s ticker=%s market=%s outcome=%s",
+                memory.trade_id, memory.ticker, memory.market, memory.outcome
+            )
+            return True
+        except Exception as e:
+            logger.error("Failed to store trade memory %s: %s", memory.trade_id, str(e))
+            return False
+
+    def retrieve_similar(
+        self,
+        query: str,
+        market: str,
+        n_results: int = _N_RESULTS_DEFAULT,
+        outcome_filter: Optional[str] = None
+    ) -> list:
+        """
+        Retrieve semantically similar trade memories, filtered by market.
+        market filter is MANDATORY — always pass the current market config.
+        Returns list of dicts with memory text and metadata.
+        """
+        if self._collection.count() == 0:
+            logger.debug("VectorStore is empty — no memories to retrieve")
+            return []
+
+        # Build where clause — market filter is always applied
+        where_clause = {"market": market}
+        if outcome_filter:
+            where_clause = {
+                "$and": [
+                    {"market": {"$eq": market}},
+                    {"outcome": {"$eq": outcome_filter}}
+                ]
+            }
+
+        try:
+            # Clamp n_results to available documents
+            available = self._collection.count()
+            actual_n = min(n_results, available)
+            if actual_n == 0:
+                return []
+
+            results = self._collection.query(
+                query_texts=[query],
+                n_results=actual_n,
+                where=where_clause,
+                include=["documents", "metadatas", "distances"]
+            )
+
+            memories = []
+            documents = results.get("documents", [[]])[0]
+            metadatas = results.get("metadatas", [[]])[0]
+            distances = results.get("distances", [[]])[0]
+
+            for doc, meta, dist in zip(documents, metadatas, distances):
+                memories.append({
+                    "text": doc,
+                    "metadata": meta,
+                    "similarity_score": round(1 - dist, 4)  # Convert distance to similarity
+                })
+
+            logger.info(
+                "Retrieved %d memories for market=%s query='%s...'",
+                len(memories), market, query[:50]
+            )
+            return memories
+
+        except Exception as e:
+            logger.error("VectorStore retrieval failed: %s", str(e))
+            return []
+
+    def retrieve_by_ticker(self, ticker: str, market: str, n_results: int = 10) -> list:
+        """Retrieve all past memories for a specific ticker and market."""
+        if self._collection.count() == 0:
+            return []
+
+        try:
+            available = self._collection.count()
+            actual_n = min(n_results, available)
+            if actual_n == 0:
+                return []
+
+            results = self._collection.query(
+                query_texts=[f"{ticker} trade history"],
+                n_results=actual_n,
+                where={
+                    "$and": [
+                        {"ticker": {"$eq": ticker}},
+                        {"market": {"$eq": market}}
+                    ]
+                },
+                include=["documents", "metadatas", "distances"]
+            )
+
+            memories = []
+            documents = results.get("documents", [[]])[0]
+            metadatas = results.get("metadatas", [[]])[0]
+
+            for doc, meta in zip(documents, metadatas):
+                memories.append({"text": doc, "metadata": meta})
+
+            logger.info(
+                "Retrieved %d ticker memories: ticker=%s market=%s",
+                len(memories), ticker, market
+            )
+            return memories
+        except Exception as e:
+            logger.error("Ticker memory retrieval failed: %s", str(e))
+            return []
+
+    def get_collection_stats(self) -> dict:
+        """Return basic statistics about the memory collection."""
+        try:
+            count = self._collection.count()
+            return {
+                "total_memories": count,
+                "collection_name": _COLLECTION_NAME,
+                "storage_path": _CHROMA_PATH
+            }
+        except Exception as e:
+            logger.error("Error getting collection stats: %s", str(e))
+            return {"total_memories": 0, "error": str(e)}
+
+    def delete_memory(self, trade_id: str) -> bool:
+        """Delete a specific memory by trade ID."""
+        try:
+            self._collection.delete(ids=[trade_id])
+            logger.info("Deleted memory: trade_id=%s", trade_id)
+            return True
+        except Exception as e:
+            logger.error("Failed to delete memory %s: %s", trade_id, str(e))
+            return False

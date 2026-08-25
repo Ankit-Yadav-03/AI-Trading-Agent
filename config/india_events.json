@@ -1,0 +1,13 @@
+[
+  {"name": "RBI MPC Meeting", "date": "2026-04-08", "impact": "high"},
+  {"name": "RBI MPC Meeting", "date": "2026-06-05", "impact": "high"},
+  {"name": "RBI MPC Meeting", "date": "2026-08-05", "impact": "high"},
+  {"name": "RBI MPC Meeting", "date": "2026-10-07", "impact": "high"},
+  {"name": "RBI MPC Meeting", "date": "2026-12-04", "impact": "high"},
+  {"name": "RBI MPC Meeting", "date": "2027-02-05", "impact": "high"},
+  {"name": "Union Budget", "date": "2026-02-01", "impact": "high"},
+  {"name": "Q1 Results Season (Apr-Jun)", "date": "2026-07-10", "impact": "medium"},
+  {"name": "Q2 Results Season (Jul-Sep)", "date": "2026-10-10", "impact": "medium"},
+  {"name": "Q3 Results Season (Oct-Dec)", "date": "2027-01-10", "impact": "medium"},
+  {"name": "Q4 Results Season (Jan-Mar)", "date": "2027-04-10", "impact": "medium"}
+]

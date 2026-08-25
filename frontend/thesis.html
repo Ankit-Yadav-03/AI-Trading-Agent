@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Trading Agent — Theses</title>
+  <link rel="stylesheet" href="/static/css/main.css" />
+</head>
+<body>
+  <nav class="navbar">
+    <span class="brand">⚡ AI Trading Agent</span>
+    <div class="nav-links">
+      <a href="/">Dashboard</a>
+      <a href="/thesis" class="active">Theses</a>
+      <a href="/trades">Trades</a>
+      <a href="/watchlist">Watchlist</a>
+      <a href="/stats">Stats</a>
+      <a href="/cycles">Cycles</a>
+    </div>
+    <span id="ws-status" class="ws-dot disconnected" title="WebSocket"></span>
+  </nav>
+
+  <main class="container">
+    <div id="alert-bar" class="alert-bar hidden"></div>
+
+    <div class="page-header">
+      <h1>Trade Theses</h1>
+      <div class="tab-bar">
+        <button class="tab active" onclick="switchTab('pending')">Pending</button>
+        <button class="tab" onclick="switchTab('all')">History</button>
+      </div>
+    </div>
+
+    <!-- Pending Theses -->
+    <div id="tab-pending">
+      <div id="pending-list">
+        <div class="empty-state loading-pulse">Loading pending theses…</div>
+      </div>
+    </div>
+
+    <!-- All Theses -->
+    <div id="tab-all" class="hidden">
+      <div class="filter-bar">
+        <select id="filter-status" onchange="loadHistory()">
+          <option value="">All statuses</option>
+          <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
+          <option value="pending">Pending</option>
+        </select>
+      </div>
+      <div id="history-list">
+        <div class="empty-state">Select a filter or switch tab.</div>
+      </div>
+    </div>
+
+    <!-- Thesis Detail Modal -->
+    <div id="thesis-modal" class="modal hidden">
+      <div class="modal-backdrop" onclick="closeModal()"></div>
+      <div class="modal-box">
+        <div class="modal-header">
+          <h2 id="modal-title">Thesis Detail</h2>
+          <button onclick="closeModal()" class="btn-close">✕</button>
+        </div>
+        <div class="modal-body" id="modal-body"></div>
+        <div class="modal-footer" id="modal-footer"></div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/static/js/ws.js"></script>
+  <script src="/static/js/thesis.js"></script>
+</body>
+</html>

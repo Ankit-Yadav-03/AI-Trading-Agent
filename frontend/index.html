@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Trading Agent — Dashboard</title>
+  <link rel="stylesheet" href="/static/css/main.css" />
+</head>
+
+<body>
+  <nav class="navbar">
+    <span class="brand">⚡ AI Trading Agent</span>
+    <div class="nav-links">
+      <a href="/" class="active">Dashboard</a>
+      <a href="/thesis">Theses</a>
+      <a href="/trades">Trades</a>
+      <a href="/watchlist">Watchlist</a>
+      <a href="/stats">Stats</a>
+      <a href="/cycles">Cycles</a>
+    </div>
+    <span id="ws-status" class="ws-dot disconnected" title="WebSocket"></span>
+  </nav>
+
+  <main class="container">
+    <!-- System alerts -->
+    <div id="alert-bar" class="alert-bar hidden"></div>
+
+    <!-- Halt flag banner -->
+    <div id="halt-banner" class="halt-banner hidden">
+      ⛔ TRADING HALTED — Daily loss limit triggered.
+      <button onclick="clearHalt()" class="btn btn-sm btn-danger">Clear Halt &amp; Resume</button>
+    </div>
+
+    <!-- Portfolio strip -->
+    <section class="card-row">
+      <div class="metric-card">
+        <div class="metric-label">Portfolio Value</div>
+        <div class="metric-value" id="portfolio-value">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Cash Available</div>
+        <div class="metric-value" id="cash">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Day P&amp;L</div>
+        <div class="metric-value" id="day-pnl">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Open Positions</div>
+        <div class="metric-value" id="open-positions">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Pending Theses</div>
+        <div class="metric-value" id="pending-theses">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Total Net P&amp;L</div>
+        <div class="metric-value" id="total-net-pnl">—</div>
+      </div>
+    </section>
+
+    <div class="two-col">
+      <!-- Open Positions -->
+      <section class="card">
+        <h2>Open Positions</h2>
+        <table class="data-table" id="positions-table">
+          <thead>
+            <tr>
+              <th>Ticker</th>
+              <th>Dir</th>
+              <th>Qty</th>
+              <th>Entry</th>
+              <th>Current</th>
+              <th>Unreal P&amp;L</th>
+              <th>Mkt Val</th>
+            </tr>
+          </thead>
+          <tbody id="positions-body">
+            <tr>
+              <td colspan="7" class="empty-state">Loading…</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- Recent Theses -->
+      <section class="card">
+        <h2>Recent Theses <a href="/thesis" class="link-small">View all →</a></h2>
+        <div id="recent-theses">
+          <div class="empty-state">Loading…</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Quota Status -->
+    <section class="card">
+      <h2>LLM Quota Status</h2>
+      <div class="quota-grid" id="quota-grid">
+        <div class="empty-state">Loading…</div>
+      </div>
+    </section>
+
+    <!-- System Info -->
+    <section class="card">
+      <h2>System</h2>
+      <div id="system-info" class="system-info-grid"></div>
+    </section>
+  </main>
+
+  <script src="/static/js/ws.js"></script>
+  <script src="/static/js/dashboard.js"></script>
+</body>
+
+</html>

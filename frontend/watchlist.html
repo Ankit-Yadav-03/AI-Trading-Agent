@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Trading Agent — Watchlist</title>
+  <link rel="stylesheet" href="/static/css/main.css" />
+</head>
+<body>
+  <nav class="navbar">
+    <span class="brand">⚡ AI Trading Agent</span>
+    <div class="nav-links">
+      <a href="/">Dashboard</a>
+      <a href="/thesis">Theses</a>
+      <a href="/trades">Trades</a>
+      <a href="/watchlist" class="active">Watchlist</a>
+      <a href="/stats">Stats</a>
+      <a href="/cycles">Cycles</a>
+    </div>
+    <span id="ws-status" class="ws-dot disconnected" title="WebSocket"></span>
+  </nav>
+
+  <main class="container">
+    <div id="alert-bar" class="alert-bar hidden"></div>
+
+    <div class="page-header">
+      <h1>Watchlist</h1>
+      <button class="btn btn-primary" onclick="triggerCycle()">▶ Run Analysis Now</button>
+    </div>
+
+    <!-- Add ticker form -->
+    <section class="card">
+      <h2>Add Ticker</h2>
+      <div class="add-ticker-form">
+        <input id="new-ticker" type="text" placeholder="e.g. AAPL" maxlength="10"
+               onkeydown="if(event.key==='Enter') addTicker()" />
+        <input id="new-notes" type="text" placeholder="Optional notes" maxlength="200" />
+        <button class="btn btn-primary" onclick="addTicker()">Add</button>
+      </div>
+    </section>
+
+    <!-- Watchlist table -->
+    <section class="card">
+      <h2>Active Tickers</h2>
+      <table class="data-table" id="watchlist-table">
+        <thead><tr>
+          <th>Ticker</th><th>Added</th><th>Notes</th><th>Action</th>
+        </tr></thead>
+        <tbody id="watchlist-body">
+          <tr><td colspan="4" class="empty-state loading-pulse">Loading…</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/static/js/ws.js"></script>
+  <script src="/static/js/watchlist.js"></script>
+</body>
+</html>
