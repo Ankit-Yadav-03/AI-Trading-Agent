@@ -82,7 +82,7 @@ class OllamaClient:
             "options": {
                 "temperature": 0.1,
                 "num_predict": 2048,
-                "num_ctx": _TASK_CTX.get(task_type, 4096),  # task-specific context
+                "num_ctx": 4096,  # task-specific context
             }
         }
         if system:
