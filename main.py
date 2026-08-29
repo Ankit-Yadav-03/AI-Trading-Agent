@@ -234,6 +234,241 @@ def _build_scheduler():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Startup broker/DB reconciliation
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _reconcile_broker_db_state() -> bool:
+    """
+    Compare DB open trades against PaperBroker position state on startup.
+    Must be called AFTER _build_all_components() and BEFORE scheduler.start().
+
+    Detects four divergence scenarios:
+      A. Trade open + PaperPosition exists + stop pending  → healthy, log only
+      B. Trade open + PaperPosition exists + stop MISSING  → re-register stop in PaperOrder
+      C. Trade open + PaperPosition MISSING                → CRITICAL, manual fix required
+      D. PaperPosition exists + NO open Trade              → CRITICAL, ghost position
+
+    Returns True if state is clean or repairable, False if CRITICAL issues found
+    that require manual intervention before trading should proceed.
+
+    For live broker (UpstoxBroker): get_positions() returns real positions.
+    For paper broker (PaperBroker): reads PaperPosition table directly via broker.get_positions().
+    """
+    from sqlalchemy import select
+    from models.trade import Trade
+    from models.paper_trading import PaperPosition, PaperOrder
+
+    logger.info("=== Starting broker/DB reconciliation ===")
+    critical_issues = 0
+    repaired = 0
+
+    try:
+        async with AsyncSessionLocal() as session:
+
+            # ── 1. Load all open Trade records from DB ────────────────────────
+            _trade_result = await session.execute(
+                select(Trade).where(Trade.status == "open")
+            )
+            open_trades = _trade_result.scalars().all()
+            logger.info("Reconciliation: found %d open Trade records in DB", len(open_trades))
+
+            # ── 2. Load all PaperPosition records ────────────────────────────
+            _pos_result = await session.execute(
+                select(PaperPosition)
+            )
+            paper_positions = _pos_result.scalars().all()
+            logger.info(
+                "Reconciliation: found %d PaperPosition records in DB",
+                len(paper_positions)
+            )
+
+            # Build lookup maps
+            # trade_id → Trade
+            trades_by_id = {t.id: t for t in open_trades}
+            # ticker → Trade (for cross-referencing positions)
+            trades_by_ticker = {t.ticker: t for t in open_trades}
+            # trade_id → PaperPosition
+            positions_by_trade_id = {
+                p.trade_id: p for p in paper_positions if p.trade_id
+            }
+            # ticker → PaperPosition (for orphan detection)
+            positions_by_ticker = {p.ticker: p for p in paper_positions}
+
+            # ── 3. Load all pending stop orders ──────────────────────────────
+            _stop_result = await session.execute(
+                select(PaperOrder).where(
+                    PaperOrder.order_type == "stop",
+                    PaperOrder.status == "pending"
+                )
+            )
+            pending_stops = _stop_result.scalars().all()
+            # stop_order_id → PaperOrder (note: PaperOrder.id is the UUID used
+            # as stop_order_id on the Trade record)
+            pending_stops_by_id = {s.id: s for s in pending_stops}
+            logger.info(
+                "Reconciliation: found %d pending stop orders",
+                len(pending_stops)
+            )
+
+            # ── 4. Check each open Trade ──────────────────────────────────────
+            for trade in open_trades:
+                position = positions_by_trade_id.get(trade.id)
+                stop_exists = (
+                    trade.stop_order_id and
+                    trade.stop_order_id in pending_stops_by_id
+                )
+
+                if position and stop_exists:
+                    # Scenario A — healthy
+                    logger.info(
+                        "Reconciliation OK: ticker=%s trade_id=%s "
+                        "PaperPosition=✓ stop_order=✓",
+                        trade.ticker, trade.id
+                    )
+
+                elif position and not stop_exists:
+                    # Scenario B — position exists but stop is missing
+                    # Re-register a synthetic pending stop in PaperOrder
+                    # so the position monitor can trigger it correctly.
+                    # We use the thesis stop_loss from the Trade's thesis.
+                    from models.thesis import TradeThesis
+                    _thesis_result = await session.execute(
+                        select(TradeThesis).where(TradeThesis.id == trade.thesis_id)
+                    )
+                    _thesis = _thesis_result.scalar_one_or_none()
+                    _stop_price = _thesis.stop_loss if _thesis else None
+
+                    if _stop_price and _stop_price > 0:
+                        # Generate a new stop order UUID and register it
+                        import uuid as _uuid
+                        _new_stop_id = str(_uuid.uuid4())
+                        from utils.time_utils import now_ist_naive
+                        _stop_side = "sell" if trade.direction == "long" else "buy"
+                        _new_stop_order = PaperOrder(
+                            id=_new_stop_id,
+                            ticker=trade.ticker,
+                            instrument_key=position.instrument_key or trade.ticker,
+                            order_type="stop",
+                            side=_stop_side,
+                            quantity=trade.shares,
+                            limit_price=_stop_price,
+                            fill_price=None,
+                            status="pending",
+                            cash_before=0.0,
+                            cash_after=0.0,
+                            placed_at=now_ist_naive(),
+                            notes=(
+                                f"RECONCILIATION: re-registered stop at startup. "
+                                f"Original stop_order_id={trade.stop_order_id} "
+                                f"was missing from PaperOrder table."
+                            )
+                        )
+                        session.add(_new_stop_order)
+
+                        # Update Trade to point to new stop order ID
+                        _old_stop_id = trade.stop_order_id
+                        trade.stop_order_id = _new_stop_id
+
+                        await session.commit()
+                        repaired += 1
+                        logger.warning(
+                            "Reconciliation REPAIRED: ticker=%s trade_id=%s — "
+                            "stop order was missing. Re-registered at stop_price=%.2f "
+                            "new_stop_order_id=%s (old=%s)",
+                            trade.ticker, trade.id, _stop_price,
+                            _new_stop_id, _old_stop_id
+                        )
+                    else:
+                        # Can't determine stop price — no thesis or stop_loss is null
+                        critical_issues += 1
+                        logger.critical(
+                            "CRITICAL RECONCILIATION: ticker=%s trade_id=%s — "
+                            "stop order missing AND cannot determine stop price "
+                            "(thesis_id=%s stop_loss=%s). "
+                            "Position is LIVE WITH NO STOP PROTECTION. "
+                            "Manual fix: either close the position via dashboard "
+                            "or insert a PaperOrder with order_type='stop' status='pending' "
+                            "for ticker=%s qty=%d.",
+                            trade.ticker, trade.id, trade.thesis_id,
+                            _stop_price, trade.ticker, trade.shares
+                        )
+
+                else:
+                    # Scenario C — Trade open but no PaperPosition
+                    # This means the position monitor will silently skip this trade
+                    # every cycle because position is None. Stop will never trigger.
+                    critical_issues += 1
+                    logger.critical(
+                        "CRITICAL RECONCILIATION: ticker=%s trade_id=%s — "
+                        "open Trade record exists but NO matching PaperPosition found "
+                        "(trade_id lookup in paper_positions returned nothing). "
+                        "Position monitor will silently skip this trade on every cycle. "
+                        "stop_order_id=%s stop_exists=%s. "
+                        "Manual fix: check if a real position exists at the broker "
+                        "and either recreate the PaperPosition or close the trade "
+                        "via the dashboard.",
+                        trade.ticker, trade.id,
+                        trade.stop_order_id, stop_exists
+                    )
+
+            # ── 5. Check for ghost PaperPositions (Scenario D) ───────────────
+            for position in paper_positions:
+                # A position is a ghost if it has no matching open Trade
+                _matching_trade = trades_by_ticker.get(position.ticker)
+                if not _matching_trade:
+                    critical_issues += 1
+                    logger.critical(
+                        "CRITICAL RECONCILIATION: ticker=%s — "
+                        "PaperPosition exists (trade_id=%s qty=%d avg_entry=%.2f) "
+                        "but NO open Trade record found. "
+                        "This is an unmonitored ghost position with no stop protection. "
+                        "Manual fix: "
+                        "(1) Check paper_orders for the original entry order, "
+                        "(2) Either recreate the Trade record with correct thesis_id, "
+                        "entry_price, shares, direction, stop_order_id "
+                        "OR delete this PaperPosition and restore cash manually "
+                        "by updating paper_account.cash += (avg_entry_price × qty). "
+                        "avg_entry_price=%.2f qty=%d direction=%s",
+                        position.ticker, position.trade_id,
+                        position.quantity, position.avg_entry_price,
+                        position.avg_entry_price, position.quantity,
+                        position.direction or "unknown"
+                    )
+
+            # ── 6. Summary ────────────────────────────────────────────────────
+            if critical_issues == 0 and repaired == 0:
+                logger.info(
+                    "=== Reconciliation complete: CLEAN — "
+                    "%d open trades, all positions and stops verified ===",
+                    len(open_trades)
+                )
+            elif critical_issues == 0:
+                logger.warning(
+                    "=== Reconciliation complete: %d issue(s) REPAIRED, "
+                    "0 critical. System safe to start. ===",
+                    repaired
+                )
+            else:
+                logger.critical(
+                    "=== Reconciliation complete: %d CRITICAL issue(s) require "
+                    "manual intervention. %d repaired. "
+                    "Search logs for 'CRITICAL RECONCILIATION' for details. "
+                    "System will continue starting but trading may be unsafe. ===",
+                    critical_issues, repaired
+                )
+
+            return critical_issues == 0
+
+    except Exception as e:
+        logger.error(
+            "Reconciliation failed with unexpected error: %s — "
+            "system will continue but broker/DB state is UNVERIFIED",
+            str(e)
+        )
+        return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # FastAPI lifespan
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -284,6 +519,18 @@ async def lifespan(app: FastAPI):
         logger.info("Earnings cache pre-warmed for %d tickers", len(_tickers))
     except Exception as _e:
         logger.warning("Earnings cache pre-warm failed: %s — JSON fallback active", _e)
+
+    # ── Broker/DB reconciliation ─────────────────────────────────────────────
+    # Must run AFTER _build_all_components() (broker exists)
+    # and BEFORE scheduler.start() (no concurrent DB access from jobs yet).
+    # Detects ghost positions, missing stops, and unmonitored open trades.
+    _reconcile_clean = await _reconcile_broker_db_state()
+    if not _reconcile_clean:
+        logger.critical(
+            "Reconciliation found unresolvable issues. "
+            "Check logs for 'CRITICAL RECONCILIATION' entries before trading. "
+            "System is starting but manual review is required."
+        )
 
     # Build and start scheduler
     cycle_fn = _build_scheduler()

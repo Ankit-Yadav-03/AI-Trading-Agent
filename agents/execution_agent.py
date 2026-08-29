@@ -220,21 +220,36 @@ class ExecutionAgent(BaseAgent):
         except Exception as e:
             logger.error(
                 "Stop order placement failed for %s: %s — "
-                "attempting to cancel entry order %s",
-                thesis.ticker, str(e), entry_order.order_id
+                "reversing entry fill to prevent unprotected position",
+                thesis.ticker, str(e)
             )
+            # ── Stop-fail compensation ────────────────────────────────────────
+            # Entry order is already FILLED (status="filled" in PaperBroker).
+            # cancel_order() only matches status="pending" — it will ALWAYS fail here.
+            # The only way to undo a PaperBroker fill is a reverse limit order
+            # at the fill price (nets to zero cash impact).
             try:
-                await self._broker.cancel_order(entry_order.order_id)
-                logger.warning(
-                    "Entry order cancelled for %s — no stop protection available, "
-                    "trade aborted",
-                    thesis.ticker
+                _rev_side = "sell" if thesis.direction == "long" else "buy"
+                _rev_order = await self._broker.place_limit_order(
+                    ticker=thesis.ticker,
+                    qty=thesis.position_size_shares,
+                    side=_rev_side,
+                    limit_price=actual_fill,
+                    time_in_force="day"
                 )
-            except Exception as cancel_err:
+                logger.warning(
+                    "Stop-fail compensation: entry reversed for %s — "
+                    "%s at ₹%.2f order_id=%s. Trade aborted, broker state clean.",
+                    thesis.ticker, _rev_side, actual_fill, _rev_order.order_id
+                )
+            except Exception as rev_err:
                 logger.critical(
-                    "CRITICAL: %s entry order %s is LIVE but stop order failed AND "
-                    "cancel failed: %s — manual intervention required",
-                    thesis.ticker, entry_order.order_id, str(cancel_err)
+                    "CRITICAL: %s entry order %s is FILLED, stop failed, "
+                    "AND reversal failed: %s. "
+                    "PaperPosition exists with NO stop protection and NO Trade record. "
+                    "Manual cleanup required: delete PaperPosition for %s and "
+                    "restore cash manually.",
+                    thesis.ticker, entry_order.order_id, str(rev_err), thesis.ticker
                 )
             self._log_run_end(False, f"stop order failed: {str(e)}")
             return None
@@ -303,8 +318,60 @@ class ExecutionAgent(BaseAgent):
             await session.commit()
             logger.info("Trade saved to DB: trade_id=%s ticker=%s", trade.id, trade.ticker)
         except Exception as e:
-            logger.error("Failed to save trade to DB: %s", str(e))
+            logger.error("Failed to save trade to DB: %s — compensating broker state", str(e))
             await session.rollback()
+
+            # ── Compensating transaction ──────────────────────────────────────
+            # PaperBroker already committed in its own session:
+            #   cash deducted, PaperPosition created, PaperOrder written as filled.
+            # Trade record does NOT exist in DB.
+            # Result: unmonitored ghost position with no stop protection.
+            #
+            # Compensation strategy:
+            #   1. Cancel the stop order (it is status=pending — cancel WILL find it)
+            #   2. Reverse the entry fill with a sell at fill price
+            #      (PaperBroker has no undo — sell at entry price nets zero cost impact)
+            #
+            # If compensation fails, log CRITICAL with full broker state for manual fix.
+            try:
+                if stop_order_id:
+                    _cancelled = await self._broker.cancel_order(stop_order_id)
+                    if _cancelled:
+                        logger.info(
+                            "Compensation: stop order %s cancelled for %s",
+                            stop_order_id, thesis.ticker
+                        )
+                    else:
+                        logger.warning(
+                            "Compensation: stop cancel returned False for %s order_id=%s",
+                            thesis.ticker, stop_order_id
+                        )
+
+                _comp_side = "sell" if thesis.direction == "long" else "buy"
+                _comp_order = await self._broker.place_limit_order(
+                    ticker=thesis.ticker,
+                    qty=thesis.position_size_shares,
+                    side=_comp_side,
+                    limit_price=actual_fill,
+                    time_in_force="day"
+                )
+                logger.warning(
+                    "Compensation: broker position reversed for %s — "
+                    "%s at fill price ₹%.2f order_id=%s. Trade aborted cleanly.",
+                    thesis.ticker, _comp_side, actual_fill, _comp_order.order_id
+                )
+            except Exception as comp_err:
+                logger.critical(
+                    "CRITICAL: DB save failed AND broker compensation failed for %s. "
+                    "Broker state: entry_order_id=%s stop_order_id=%s "
+                    "fill=₹%.2f qty=%d direction=%s. "
+                    "PaperPosition exists with NO Trade record. Manual cleanup required. "
+                    "Compensation error: %s",
+                    thesis.ticker, entry_order.order_id, stop_order_id,
+                    actual_fill, thesis.position_size_shares,
+                    thesis.direction, str(comp_err)
+                )
+
             self._log_run_end(False, f"DB save failed: {str(e)}")
             return None
 
@@ -438,11 +505,24 @@ class ExecutionAgent(BaseAgent):
 
         if trade.stop_order_id:
             try:
-                await self._broker.cancel_order(trade.stop_order_id)
-                logger.info("Cancelled stop order %s for %s", trade.stop_order_id, trade.ticker)
+                _cancelled = await self._broker.cancel_order(trade.stop_order_id)
+                if _cancelled:
+                    logger.info(
+                        "Stop order cancelled: order_id=%s ticker=%s",
+                        trade.stop_order_id, trade.ticker
+                    )
+                else:
+                    logger.warning(
+                        "Stop order not found or not cancellable: order_id=%s ticker=%s "
+                        "— may have already triggered or expired. Proceeding with close.",
+                        trade.stop_order_id, trade.ticker
+                    )
             except Exception as e:
-                logger.warning("Could not cancel stop order %s: %s", trade.stop_order_id, str(e))
-
+                logger.warning(
+                    "Stop cancel raised unexpected error: order_id=%s ticker=%s error=%s",
+                    trade.stop_order_id, trade.ticker, str(e)
+                )
+                
         close_side = "sell" if trade.direction == "long" else "buy"
         try:
             close_order = await self._broker.place_limit_order(
@@ -795,16 +875,34 @@ class ExecutionAgent(BaseAgent):
             )
         except Exception as _se:
             logger.error(
-                "Scale reentry stop order failed for %s: %s — cancelling entry",
+                "Scale reentry stop order failed for %s: %s — "
+                "reversing entry fill (cancel_order won't work on filled paper orders)",
                 ticker, _se
             )
+            # ── Stop-fail compensation (scale reentry) ────────────────────────
+            # Same issue as execute_approved_thesis: entry is FILLED, not pending.
+            # cancel_order() only matches pending — reverse with opposite limit order.
             try:
-                await self._broker.cancel_order(_entry_order.order_id)
+                _sr_rev_side = "sell" if direction == "long" else "buy"
+                _sr_rev_order = await self._broker.place_limit_order(
+                    ticker=ticker,
+                    qty=shares,
+                    side=_sr_rev_side,
+                    limit_price=_actual_fill,
+                    time_in_force="day"
+                )
+                logger.warning(
+                    "Scale reentry stop-fail compensation: entry reversed for %s — "
+                    "%s at ₹%.2f order_id=%s. Reentry aborted, broker state clean.",
+                    ticker, _sr_rev_side, _actual_fill, _sr_rev_order.order_id
+                )
             except Exception as _ce:
                 logger.critical(
-                    "CRITICAL: %s scale reentry entry order %s is LIVE "
-                    "but stop failed AND cancel failed: %s",
-                    ticker, _entry_order.order_id, _ce
+                    "CRITICAL: %s scale reentry entry order %s is FILLED, "
+                    "stop failed, AND reversal failed: %s. "
+                    "PaperPosition exists with NO stop protection and NO Trade record. "
+                    "Manual cleanup required.",
+                    ticker, _entry_order.order_id, str(_ce)
                 )
             return None
 
@@ -862,8 +960,46 @@ class ExecutionAgent(BaseAgent):
                 new_trade.id, ticker, _actual_fill, stop_loss, take_profit, _rr
             )
         except Exception as _dbe:
-            logger.error("Scale reentry trade DB save failed for %s: %s", ticker, _dbe)
+            logger.error(
+                "Scale reentry trade DB save failed for %s: %s — "
+                "compensating broker state",
+                ticker, _dbe
+            )
             await session.rollback()
+
+            # ── Compensating transaction (scale reentry) ──────────────────────
+            # Broker: entry filled, stop pending. Trade record: does NOT exist.
+            # Must cancel stop and reverse entry fill.
+            try:
+                if _stop_order_id:
+                    _sr_can = await self._broker.cancel_order(_stop_order_id)
+                    if _sr_can:
+                        logger.info(
+                            "Compensation: scale reentry stop %s cancelled for %s",
+                            _stop_order_id, ticker
+                        )
+                _sr_comp_side = "sell" if direction == "long" else "buy"
+                _sr_comp_order = await self._broker.place_limit_order(
+                    ticker=ticker,
+                    qty=shares,
+                    side=_sr_comp_side,
+                    limit_price=_actual_fill,
+                    time_in_force="day"
+                )
+                logger.warning(
+                    "Compensation: scale reentry broker position reversed for %s — "
+                    "%s at ₹%.2f order_id=%s. Trade aborted cleanly.",
+                    ticker, _sr_comp_side, _actual_fill, _sr_comp_order.order_id
+                )
+            except Exception as _sr_comp_err:
+                logger.critical(
+                    "CRITICAL: Scale reentry DB save failed AND broker compensation "
+                    "failed for %s. entry_order_id=%s stop_order_id=%s "
+                    "fill=₹%.2f qty=%d. PaperPosition exists with NO Trade record. "
+                    "Manual cleanup required. Compensation error: %s",
+                    ticker, _entry_order.order_id, _stop_order_id,
+                    _actual_fill, shares, str(_sr_comp_err)
+                )
             return None
 
         # ── Recreate PaperPosition ────────────────────────────────────────────────

@@ -1036,6 +1036,12 @@ async def run_analysis_cycle(
                 # If price and regime haven't moved since last signal generation,
                 # reuse today's signals from DB - skip 3 sequential LLM calls.
                 _current_price = await data_ingestion_agent._market_data.get_ltp(ticker) or 0.0
+                if _current_price == 0.0:
+                    logger.warning(
+                        "Signal cache: %s — LTP fetch returned 0, cache will be busted "
+                        "if last_signal_price > 0. Full regeneration will fire.",
+                        ticker
+                    )
 
                 _current_regime = market_regime.get("trend", "unknown")
                 _cache_valid = await _is_signal_cache_valid(
@@ -1155,6 +1161,45 @@ async def run_analysis_cycle(
 
                 signals = [technical_signal, fundamental_signal, macro_signal]
 
+                # ── Orchestrator Gemini skip: cache hit + valid no-trade exists ──────
+                # If signals are unchanged (cache hit) AND orchestrator already said
+                # no-trade today for this ticker, skip the orchestrator call entirely.
+                # The outcome will be identical — same signals, same decision.
+                # This preserves Gemini RPD for reversal_review and new setups.
+                if _cache_valid:
+                    _skip_orch = False
+                    try:
+                        async with session_factory() as _orch_check_session:
+                            _today_start_orch = datetime.combine(today_ist(), time.min)
+                            _nt_result = await _orch_check_session.execute(
+                                select(NoTradeLog).where(
+                                    NoTradeLog.ticker == ticker,
+                                    NoTradeLog.created_at >= _today_start_orch,  # datetime, not date
+                                    NoTradeLog.no_trade_reason.isnot(None),
+                                    ~NoTradeLog.no_trade_reason.like("RISK_BLOCKED%"),
+                                    ~NoTradeLog.no_trade_reason.like("INSUFFICIENT_ALIGNED%"),
+                                    ~NoTradeLog.no_trade_reason.like("SHORT_SUPPRESSED%"),
+                                ).order_by(NoTradeLog.created_at.desc()).limit(1)
+                            )
+                            _last_nt = _nt_result.scalar_one_or_none()
+                            if _last_nt:
+                                _skip_orch = True
+                                logger.info(
+                                    "Orchestrator skip: %s — cache hit + signal-based no-trade at %s "
+                                    "(%s), signals unchanged. Saving Gemini call.",
+                                    ticker, _last_nt.created_at.strftime("%H:%M"), _last_nt.no_trade_reason
+                                )
+
+                    except Exception as _orch_skip_err:
+                        logger.warning(
+                            "Orchestrator skip check failed for %s: %s — proceeding normally",
+                            ticker, _orch_skip_err
+                        )
+                        _skip_orch = False
+
+                    if _skip_orch:
+                        tracker.no_trade(ticker)
+                        continue
 
                 # Orchestrate
                 thesis = await orchestrator_agent.run(

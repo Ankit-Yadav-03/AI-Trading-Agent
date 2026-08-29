@@ -382,14 +382,27 @@ class AnalysisAgent(BaseAgent):
                 "5d_pct": round(p5d, 2),
                 "20d_pct": round(p20d, 2) if p20d is not None else None,
                 "momentum_5d_signal": momentum_5d,
+                "bias": (                                          # <-- add this
+                    "bullish" if "bullish" in momentum_5d
+                    else "bearish" if "bearish" in momentum_5d
+                    else "neutral"
+                ),
             }
 
         # ── OVERALL SIGNAL SUMMARY ───────────────────────────────────────────
-        # Count directional votes for quick LLM orientation
         bias_votes = {"bullish": 0, "bearish": 0, "neutral": 0}
-        for key in ["rsi", "macd", "ema_trend", "bollinger", "price_momentum", "adx", "range_position"]:
+        bias_field_map = {
+            "rsi": "bias",
+            "macd": "bias",
+            "ema_trend": "bias",
+            "bollinger": "bias",
+            "price_momentum": "bias",
+            "adx": "di_bias",          # <-- adx uses di_bias, not bias
+            "range_position": "bias",
+        }
+        for key, field in bias_field_map.items():
             if key in interp:
-                b = interp[key].get("bias", "neutral")
+                b = interp[key].get(field, "neutral")
                 if "bullish" in b:
                     bias_votes["bullish"] += 1
                 elif "bearish" in b:
