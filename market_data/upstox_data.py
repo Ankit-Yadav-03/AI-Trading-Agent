@@ -358,7 +358,21 @@ class UpstoxData(MarketDataInterface):
         Fetch daily OHLCV for a ticker.
         Upstox v3: max 1 year per request for daily data.
         For days > 365, multiple requests are made in yearly chunks.
+
+        Staleness check: after fetch, validates that the most recent candle
+        date is within 2 trading days of today. Daily candle dates ARE
+        measurable unlike LTP timestamps — a T-3 candle during market hours
+        means indicators are computing on wrong data.
+        Logs WARNING on stale data but still returns the DataFrame — callers
+        decide whether to abort. A hard rejection here would break the entire
+        analysis cycle for a single ticker fetch failure.
         """
+        # Maximum allowed gap between today and the most recent candle date.
+        # 2 trading days covers: weekends (Sat fetch gets Fri candle = 1 day gap),
+        # market holidays (up to 1 holiday + weekend = 3 days max, but we use 2
+        # as a conservative signal — 3+ almost certainly means a fetch problem).
+        _MAX_CANDLE_AGE_TRADING_DAYS = 2
+
         start = time.monotonic()
         instrument_key = self.get_instrument_key(ticker)
         if not instrument_key:
@@ -382,6 +396,37 @@ class UpstoxData(MarketDataInterface):
 
         df = _parse_candles_to_df(all_candles)
         df = df.tail(days).reset_index(drop=True)
+
+        # ── Staleness check ───────────────────────────────────────────────────
+        # Only meaningful during market hours — candle data is always T-1 before
+        # today's session closes. Check that we're not getting T-3 or older.
+        if not df.empty:
+            most_recent_date = pd.to_datetime(df["date"].iloc[-1]).date()
+            today = to_date.date()
+            calendar_gap = (today - most_recent_date).days
+
+            # Count approximate trading days in the gap (rough: subtract weekends)
+            # Precise holiday calendar not available here — calendar_gap > 3 is
+            # a reliable signal of a data problem even accounting for holidays.
+            if calendar_gap > 3:
+                logger.warning(
+                    "OHLCV STALENESS WARNING: ticker=%s most_recent_candle=%s "
+                    "today=%s gap=%d calendar_days. "
+                    "Indicators will compute on data that is %d days old. "
+                    "Check Upstox historical candle API or instrument_key mapping.",
+                    ticker, most_recent_date, today, calendar_gap, calendar_gap
+                )
+            else:
+                logger.debug(
+                    "OHLCV freshness OK: ticker=%s most_recent_candle=%s gap=%d days",
+                    ticker, most_recent_date, calendar_gap
+                )
+        else:
+            logger.warning(
+                "OHLCV returned empty DataFrame for ticker=%s — "
+                "check instrument_key mapping and Upstox API availability",
+                ticker
+            )
 
         latency = (time.monotonic() - start) * 1000
         logger.info(
@@ -609,7 +654,20 @@ class UpstoxData(MarketDataInterface):
         Accepts either a resolved instrument_key ("NSE_EQ|INE917I01010")
         or a raw ticker symbol ("BAJAJ-AUTO") — resolves ticker automatically.
         GET /v2/market-quote/ltp?instrument_key={key}
+
+        NOTE: Upstox v2 LTP REST endpoint returns no timestamp — freshness
+        cannot be proven from the response alone. Validation applied here:
+          - Response key must match expected instrument_key (no silent fallback
+            to arbitrary first key when key format changes)
+          - Returned price must be >= _LTP_MIN_PRICE_FLOOR (guards against
+            zero/near-zero prices that callers may not catch with truthiness checks)
+          - All outcomes (price, None, rejection) are logged for forensic trail
+
+        Returns None on any failure — callers must handle None explicitly.
         """
+        # Minimum sane price — any Nifty 50 stock below this is a data error
+        _LTP_MIN_PRICE_FLOOR = 1.0
+
         # If caller passed a raw ticker (no pipe character), resolve it first
         if "|" not in instrument_key:
             resolved = self.get_instrument_key(instrument_key)
@@ -628,21 +686,79 @@ class UpstoxData(MarketDataInterface):
                     params={"instrument_key": instrument_key},
                     headers=_auth_headers(self._token)
                 )
-                if response.status_code == 200:
-                    data = response.json().get("data", {})
-                    # Response key uses colon separator, not pipe
-                    response_key = instrument_key.replace("|", ":")
-                    quote = data.get(response_key)
-                    if quote is None and data:
-                        quote = next(iter(data.values()))
-                    if isinstance(quote, dict):
-                        ltp = _safe_float(quote.get("last_price"))
-                        if ltp and ltp > 0:
-                            return ltp
-                logger.warning(
-                    "LTP HTTP %d for %s", response.status_code, instrument_key
+                if response.status_code != 200:
+                    logger.warning(
+                        "LTP HTTP %d for %s: %s",
+                        response.status_code, instrument_key, response.text[:200]
+                    )
+                    return None
+
+                data = response.json().get("data", {})
+
+                # Response key uses colon separator, not pipe — e.g. "NSE_EQ:INE..."
+                response_key = instrument_key.replace("|", ":")
+                quote = data.get(response_key)
+
+                # Explicit key mismatch detection — do NOT silently fall back to
+                # next(iter(data.values())), which picks an arbitrary key if Upstox
+                # changes the response format, potentially returning a different stock's price.
+                if quote is None:
+                    available_keys = list(data.keys())
+                    if len(available_keys) == 1:
+                        # Only one key in response — safe to use if it looks right
+                        actual_key = available_keys[0]
+                        if actual_key.replace(":", "|") == instrument_key:
+                            quote = data[actual_key]
+                        else:
+                            logger.warning(
+                                "LTP key mismatch for %s: expected '%s' got '%s' — "
+                                "refusing to use mismatched key to prevent wrong-stock price",
+                                instrument_key, response_key, actual_key
+                            )
+                            return None
+                    elif len(available_keys) == 0:
+                        logger.warning(
+                            "LTP response empty data dict for %s", instrument_key
+                        )
+                        return None
+                    else:
+                        logger.warning(
+                            "LTP expected key '%s' not in response for %s. "
+                            "Available keys: %s — returning None to prevent ambiguity",
+                            response_key, instrument_key, available_keys
+                        )
+                        return None
+
+                if not isinstance(quote, dict):
+                    logger.warning(
+                        "LTP unexpected quote type for %s: %s", instrument_key, type(quote)
+                    )
+                    return None
+
+                ltp = _safe_float(quote.get("last_price"))
+
+                # Sanity floor — guards against zero/near-zero values that
+                # truthiness checks (if ltp) miss for values like 0.001
+                if ltp is None:
+                    logger.warning(
+                        "LTP last_price missing or unparseable for %s: raw=%s",
+                        instrument_key, quote.get("last_price")
+                    )
+                    return None
+
+                if ltp < _LTP_MIN_PRICE_FLOOR:
+                    logger.warning(
+                        "LTP sanity check FAILED for %s: price=%.4f is below "
+                        "floor=%.2f — returning None to prevent zero-price orders",
+                        instrument_key, ltp, _LTP_MIN_PRICE_FLOOR
+                    )
+                    return None
+
+                logger.debug(
+                    "LTP fetched: instrument=%s price=%.4f", instrument_key, ltp
                 )
-                return None
+                return ltp
+
         except Exception as e:
             logger.warning("LTP fetch failed for %s: %s", instrument_key, str(e))
             return None

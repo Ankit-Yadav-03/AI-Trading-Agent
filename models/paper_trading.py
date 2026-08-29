@@ -75,6 +75,53 @@ class PaperPosition(Base):
     reversal_signals_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class PendingEntry(Base):
+    """
+    Tracks entry limit orders that have been placed but not yet filled.
+    Created when execution_agent places a limit entry order.
+    Deleted when the order fills (Trade + stop created) or is cancelled/expired.
+
+    Lifecycle:
+      1. execute_approved_thesis() places limit order → PaperBroker returns pending
+      2. PendingEntry row created with full thesis context needed for post-fill actions
+      3. simulate_pending_fills() checks OHLCV each monitor tick → marks order filled
+      4. process_filled_entries() reads filled PendingEntry → places stop, saves Trade
+      5. PendingEntry deleted on successful Trade creation OR cancellation
+
+    time_in_force="day" orders are cancelled by EOD sweep at 15:20 IST if unfilled.
+    """
+    __tablename__ = "pending_entries"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_new_uuid)
+    # Order identity
+    order_id: Mapped[str] = mapped_column(String, nullable=False, unique=True, index=True)
+    ticker: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    instrument_key: Mapped[str] = mapped_column(String, nullable=False)
+    # Order parameters
+    side: Mapped[str] = mapped_column(String, nullable=False)              # "buy" or "sell"
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    limit_price: Mapped[float] = mapped_column(Float, nullable=False)
+    time_in_force: Mapped[str] = mapped_column(String, nullable=False, default="day")
+    # Thesis context — needed for Trade creation and stop placement after fill
+    thesis_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    direction: Mapped[str] = mapped_column(String, nullable=False)         # "long" or "short"
+    stop_loss: Mapped[float] = mapped_column(Float, nullable=False)
+    take_profit: Mapped[float] = mapped_column(Float, nullable=False)
+    entry_source: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # "initial" or "scale_reentry"
+    reentry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    parent_trade_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # set for scale_reentry entries
+    # Lifecycle timestamps
+    placed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=now_ist_naive)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Fill result — populated by simulate_pending_fills() on confirmation
+    fill_status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    # "pending", "filled", "cancelled", "expired"
+    filled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    fill_price: Mapped[Optional[float]] = mapped_column(Float, nullable=False, default=None)
+    # Processing flag — prevents double-processing by process_filled_entries()
+    trade_created: Mapped[bool] = mapped_column(Integer, nullable=False, default=0)
+
+
 class PaperOrder(Base):
     """
     Full log of every order placed through the paper broker.

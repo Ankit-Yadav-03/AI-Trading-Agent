@@ -479,7 +479,8 @@ async def lifespan(app: FastAPI):
     logger.info("Market: %s | Broker: %s | Data: %s", settings.MARKET, settings.BROKER, settings.DATA_SOURCE)
 
     from models.cycle_summary import CycleSummary  # noqa: F401
-    from models.execution_log import ExecutionLog  # noqa: F401 
+    from models.execution_log import ExecutionLog  # noqa: F401
+    from models.paper_trading import PendingEntry  # noqa: F401 — registers pending_entries table 
 
     # Initialize database
     await init_db()

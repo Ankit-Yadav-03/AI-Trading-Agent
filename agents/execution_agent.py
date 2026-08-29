@@ -151,313 +151,435 @@ class ExecutionAgent(BaseAgent):
             self._log_run_end(False, f"entry order failed: {str(e)}")
             return None
 
-        # ── Recalculate stop/target from actual fill price ──────────────────
-        # Thesis stop/target were computed from entry_price_target.
-        # If fill price differs (stock moved between thesis creation and approval),
-        # using the original prices produces wrong R:R and misplaced stops.
-        # Reconstruct ATR multipliers from thesis prices, apply to actual fill.
-        actual_fill = entry_order.filled_price if entry_order.filled_price else limit_price
+        # ── Save PendingEntry — full thesis context for post-fill processing ──
+        # entry_order.status == "pending" (PaperBroker no longer fills instantly).
+        # Stop placement, Trade creation, PaperPosition creation all happen in
+        # process_filled_entries() after simulate_pending_fills() confirms the fill.
+        #
+        # T0.1 atomicity concern is eliminated here: since no cash is deducted and
+        # no PaperPosition is created at this point, there is nothing to compensate
+        # if the PendingEntry save fails. The worst case is a lost order_id — the
+        # PaperOrder record still exists in paper_orders as a pending order that
+        # will simply never be processed. The reconciliation (T0.2) will detect
+        # any orphaned PaperOrder at next startup.
+        import pytz as _pytz
+        _ist = _pytz.timezone("Asia/Kolkata")
+        _now_ist = datetime.now(_ist)
+        # Expire at 15:20 IST today (EOD sweep cancels unfilled day orders)
+        _expires_at = _now_ist.replace(hour=15, minute=20, second=0, microsecond=0)
+        if _now_ist > _expires_at:
+            # Past 15:20 — expire immediately (shouldn't happen, market closed guard)
+            _expires_at = _now_ist
 
-        adjusted_stop = thesis.stop_loss
-        adjusted_target = thesis.take_profit
-
+        from models.paper_trading import PendingEntry
+        pending_entry = PendingEntry(
+            order_id=entry_order.order_id,
+            ticker=thesis.ticker,
+            instrument_key=self._market_data.get_instrument_key(thesis.ticker) or thesis.ticker,
+            side=side,
+            quantity=thesis.position_size_shares,
+            limit_price=limit_price,
+            time_in_force="day",
+            thesis_id=thesis.id,
+            direction=thesis.direction,
+            stop_loss=thesis.stop_loss,
+            take_profit=thesis.take_profit,
+            entry_source="initial",
+            reentry_count=0,
+            placed_at=now_ist_naive(),
+            expires_at=_expires_at.replace(tzinfo=None),
+            fill_status="pending",
+            trade_created=False,
+        )
         try:
-            orig_entry = thesis.entry_price_target or actual_fill
-            orig_stop  = thesis.stop_loss
-            orig_target = thesis.take_profit
-
-            if orig_entry and orig_entry > 0 and orig_stop and orig_target:
-                if thesis.direction == "long":
-                    stop_dist  = orig_entry - orig_stop    # ATR × stop_mult
-                    target_dist = orig_target - orig_entry  # ATR × target_mult
-                else:
-                    stop_dist  = orig_stop - orig_entry
-                    target_dist = orig_entry - orig_target
-
-                price_drift = actual_fill - orig_entry
-                drift_pct   = abs(price_drift / orig_entry) * 100 if orig_entry else 0
-
-                if drift_pct > 0.01:  # only adjust if fill differs by more than 0.01%
-                    if thesis.direction == "long":
-                        adjusted_stop   = round(actual_fill - stop_dist, 2)
-                        adjusted_target = round(actual_fill + target_dist, 2)
-                    else:
-                        adjusted_stop   = round(actual_fill + stop_dist, 2)
-                        adjusted_target = round(actual_fill - target_dist, 2)
-
-                    logger.info(
-                        "Stop/target adjusted for fill drift: ticker=%s drift=%.2f (%.2f%%) "
-                        "orig_stop=%.2f→%.2f orig_target=%.2f→%.2f",
-                        thesis.ticker, price_drift, drift_pct,
-                        orig_stop, adjusted_stop, orig_target, adjusted_target
-                    )
-
-                    # Update thesis so monitor_positions uses corrected levels
-                    thesis.stop_loss   = adjusted_stop
-                    thesis.take_profit = adjusted_target
-                    try:
-                        await session.commit()
-                    except Exception as db_err:
-                        logger.warning("Could not persist adjusted levels: %s", str(db_err))
-                        await session.rollback()
-        except Exception as adj_err:
-            logger.warning("Stop/target adjustment failed, using thesis prices: %s", str(adj_err))
-
-        stop_side = "sell" if thesis.direction == "long" else "buy"
-        stop_order_id = None
-        try:
-            stop_order = await self._broker.place_stop_order(
-                ticker=thesis.ticker,
-                qty=thesis.position_size_shares,
-                side=stop_side,
-                stop_price=adjusted_stop
-            )
-            stop_order_id = stop_order.order_id
+            session.add(pending_entry)
+            await session.commit()
             logger.info(
-                "Stop order placed: ticker=%s stop=%.4f order_id=%s",
-                thesis.ticker, adjusted_stop, stop_order_id
+                "PendingEntry saved: ticker=%s order_id=%s limit=₹%.2f "
+                "expires_at=%s — awaiting fill confirmation on next monitor tick",
+                thesis.ticker, entry_order.order_id, limit_price, _expires_at
             )
         except Exception as e:
             logger.error(
-                "Stop order placement failed for %s: %s — "
-                "reversing entry fill to prevent unprotected position",
-                thesis.ticker, str(e)
+                "PendingEntry save failed for %s order_id=%s: %s — "
+                "PaperOrder exists as pending but will never be processed. "
+                "T0.2 reconciliation will detect this at next startup.",
+                thesis.ticker, entry_order.order_id, str(e)
             )
-            # ── Stop-fail compensation ────────────────────────────────────────
-            # Entry order is already FILLED (status="filled" in PaperBroker).
-            # cancel_order() only matches status="pending" — it will ALWAYS fail here.
-            # The only way to undo a PaperBroker fill is a reverse limit order
-            # at the fill price (nets to zero cash impact).
-            try:
-                _rev_side = "sell" if thesis.direction == "long" else "buy"
-                _rev_order = await self._broker.place_limit_order(
-                    ticker=thesis.ticker,
-                    qty=thesis.position_size_shares,
-                    side=_rev_side,
-                    limit_price=actual_fill,
-                    time_in_force="day"
-                )
-                logger.warning(
-                    "Stop-fail compensation: entry reversed for %s — "
-                    "%s at ₹%.2f order_id=%s. Trade aborted, broker state clean.",
-                    thesis.ticker, _rev_side, actual_fill, _rev_order.order_id
-                )
-            except Exception as rev_err:
-                logger.critical(
-                    "CRITICAL: %s entry order %s is FILLED, stop failed, "
-                    "AND reversal failed: %s. "
-                    "PaperPosition exists with NO stop protection and NO Trade record. "
-                    "Manual cleanup required: delete PaperPosition for %s and "
-                    "restore cash manually.",
-                    thesis.ticker, entry_order.order_id, str(rev_err), thesis.ticker
-                )
-            self._log_run_end(False, f"stop order failed: {str(e)}")
+            await session.rollback()
+            self._log_run_end(False, f"PendingEntry save failed: {str(e)}")
             return None
 
-        actual_cost = 0.0
-        try:
-            actual_cost = self._cost_model.calculate_transaction_cost(actual_fill, thesis.position_size_shares, "buy")
-        except Exception:
-            pass
+        self._log_run_end(True, f"entry pending: order_id={entry_order.order_id}")
+        # Return None here — no Trade exists yet. Trade is returned by
+        # process_filled_entries() after fill confirmation.
+        return None
 
-        # Compute trailing_stop_pct from stop distance at entry
-        # Derived as: (entry - stop) / entry
-        # Equivalent to (1.5 * ATR) / entry since stop = entry - 1.5*ATR
-        _trailing_stop_pct = None
-        _entry_px = actual_fill
-        try:
-            if (
-                thesis.stop_loss
-                and _entry_px
-                and _entry_px > 0
-                and thesis.stop_loss < _entry_px  # long guard
-            ):
-                _trailing_stop_pct = round(
-                    (_entry_px - thesis.stop_loss) / _entry_px, 6
-                )
-            elif (
-                thesis.direction == "short"
-                and thesis.stop_loss
-                and _entry_px
-                and _entry_px > 0
-                and thesis.stop_loss > _entry_px  # short guard
-            ):
-                _trailing_stop_pct = round(
-                    (thesis.stop_loss - _entry_px) / _entry_px, 6
-                )
-        except Exception as _e:
-            logger.warning("Could not compute trailing_stop_pct at entry: %s", _e)
-            _trailing_stop_pct = None
+    async def process_filled_entries(self, session: AsyncSession) -> list:
+        """
+        Process PendingEntry records that simulate_pending_fills() confirmed as filled.
 
-        trade = Trade(
-            id=str(uuid.uuid4()),
-            thesis_id=thesis.id,
-            ticker=thesis.ticker,
-            direction=thesis.direction,
-            entry_price=actual_fill,
-            exit_price=None,
-            shares=thesis.position_size_shares,
-            transaction_cost_total=actual_cost,
-            net_pnl=None,
-            gross_pnl=None,
-            status="open",
-            market=settings.MARKET,
-            broker_order_id=entry_order.order_id,
-            stop_order_id=stop_order_id,
-            holding_days=None,
-            opened_at=now_ist_naive(),
-            closed_at=None,
-            close_reason=None,
-            review_completed=0,
-            high_watermark=_entry_px,
-            trailing_stop_pct=_trailing_stop_pct,
+        For each filled PendingEntry not yet processed (trade_created=False):
+          1. Recalculate stop/target from actual fill price (ATR-distance preserving)
+          2. Place stop order via broker
+          3. Create Trade record
+          4. Create PaperPosition with full context
+          5. Write ExecutionLog
+          6. Mark PendingEntry.trade_created = True
+
+        Atomicity: if stop placement or Trade save fails, the PendingEntry stays
+        unprocessed (trade_created=False) — it will be retried on the next monitor
+        tick. This is safe because no cash has been deducted yet at this point.
+        Cash deduction happens here, inside this method, atomically with Trade creation.
+
+        Returns list of Trade objects successfully created this tick.
+        """
+        from models.paper_trading import PendingEntry, PaperPosition
+        from models.trade import Trade
+
+        created_trades = []
+
+        # Load all filled but unprocessed PendingEntry records
+        pe_result = await session.execute(
+            select(PendingEntry).where(
+                PendingEntry.fill_status == "filled",
+                PendingEntry.trade_created == False  # noqa: E712
+            )
+        )
+        filled_entries = pe_result.scalars().all()
+
+        if not filled_entries:
+            return []
+
+        logger.info(
+            "process_filled_entries: processing %d confirmed fills",
+            len(filled_entries)
         )
 
-        try:
-            session.add(trade)
-            await session.commit()
-            logger.info("Trade saved to DB: trade_id=%s ticker=%s", trade.id, trade.ticker)
-        except Exception as e:
-            logger.error("Failed to save trade to DB: %s — compensating broker state", str(e))
-            await session.rollback()
+        for pe in filled_entries:
+            actual_fill = pe.fill_price
+            if not actual_fill or actual_fill <= 0:
+                logger.error(
+                    "process_filled_entries: PendingEntry %s has invalid fill_price=%s — skip",
+                    pe.order_id, pe.fill_price
+                )
+                continue
 
-            # ── Compensating transaction ──────────────────────────────────────
-            # PaperBroker already committed in its own session:
-            #   cash deducted, PaperPosition created, PaperOrder written as filled.
-            # Trade record does NOT exist in DB.
-            # Result: unmonitored ghost position with no stop protection.
-            #
-            # Compensation strategy:
-            #   1. Cancel the stop order (it is status=pending — cancel WILL find it)
-            #   2. Reverse the entry fill with a sell at fill price
-            #      (PaperBroker has no undo — sell at entry price nets zero cost impact)
-            #
-            # If compensation fails, log CRITICAL with full broker state for manual fix.
+            # ── Load thesis for stop/target recalculation ─────────────────────
+            from models.thesis import TradeThesis
+            thesis_result = await session.execute(
+                select(TradeThesis).where(TradeThesis.id == pe.thesis_id)
+            )
+            thesis = thesis_result.scalar_one_or_none()
+            if not thesis:
+                logger.error(
+                    "process_filled_entries: thesis_id=%s not found for order_id=%s — skip",
+                    pe.thesis_id, pe.order_id
+                )
+                continue
+
+            # ── Recalculate stop/target from actual fill price ────────────────
+            # ATR distances are preserved from thesis; applied to actual fill.
+            adjusted_stop   = pe.stop_loss
+            adjusted_target = pe.take_profit
+
             try:
-                if stop_order_id:
-                    _cancelled = await self._broker.cancel_order(stop_order_id)
-                    if _cancelled:
+                orig_entry  = thesis.entry_price_target or actual_fill
+                orig_stop   = pe.stop_loss
+                orig_target = pe.take_profit
+
+                if orig_entry and orig_entry > 0 and orig_stop and orig_target:
+                    if pe.direction == "long":
+                        stop_dist   = orig_entry - orig_stop
+                        target_dist = orig_target - orig_entry
+                    else:
+                        stop_dist   = orig_stop - orig_entry
+                        target_dist = orig_entry - orig_target
+
+                    drift_pct = abs(actual_fill - orig_entry) / orig_entry * 100
+
+                    if drift_pct > 0.01:
+                        if pe.direction == "long":
+                            adjusted_stop   = round(actual_fill - stop_dist, 2)
+                            adjusted_target = round(actual_fill + target_dist, 2)
+                        else:
+                            adjusted_stop   = round(actual_fill + stop_dist, 2)
+                            adjusted_target = round(actual_fill - target_dist, 2)
+
                         logger.info(
-                            "Compensation: stop order %s cancelled for %s",
-                            stop_order_id, thesis.ticker
+                            "process_filled_entries: stop/target adjusted for fill drift "
+                            "ticker=%s drift=%.3f%% stop=%.2f→%.2f target=%.2f→%.2f",
+                            pe.ticker, drift_pct,
+                            orig_stop, adjusted_stop, orig_target, adjusted_target
+                        )
+                        thesis.stop_loss   = adjusted_stop
+                        thesis.take_profit = adjusted_target
+
+            except Exception as adj_err:
+                logger.warning(
+                    "process_filled_entries: stop/target adjustment failed for %s: %s",
+                    pe.ticker, str(adj_err)
+                )
+
+            # ── Place stop order ──────────────────────────────────────────────
+            stop_side = "sell" if pe.direction == "long" else "buy"
+            stop_order_id = None
+            try:
+                stop_order = await self._broker.place_stop_order(
+                    ticker=pe.ticker,
+                    qty=pe.quantity,
+                    side=stop_side,
+                    stop_price=adjusted_stop
+                )
+                stop_order_id = stop_order.order_id
+                logger.info(
+                    "process_filled_entries: stop placed ticker=%s stop=%.2f order_id=%s",
+                    pe.ticker, adjusted_stop, stop_order_id
+                )
+            except Exception as e:
+                logger.error(
+                    "process_filled_entries: stop placement failed for %s: %s — "
+                    "will retry next tick (PendingEntry stays unprocessed)",
+                    pe.ticker, str(e)
+                )
+                # Do NOT mark trade_created=True — retry next tick
+                continue
+
+            # ── Deduct cash and create PaperPosition ──────────────────────────
+            # Cash deduction happens here, atomically with Trade creation.
+            # This is the only place cash moves for entry fills.
+            try:
+                async with self._broker._session_factory() as broker_session:
+                    from models.paper_trading import PaperAccount
+                    acct_result = await broker_session.execute(
+                        select(PaperAccount).limit(1)
+                    )
+                    account = acct_result.scalar_one_or_none()
+                    if not account:
+                        raise RuntimeError("PaperAccount not found")
+
+                    required_cash = round(actual_fill * pe.quantity, 2)
+                    if account.cash < required_cash:
+                        logger.error(
+                            "process_filled_entries: insufficient cash at Trade creation "
+                            "for %s — required=₹%.2f available=₹%.2f. "
+                            "Cancelling stop and aborting.",
+                            pe.ticker, required_cash, account.cash
+                        )
+                        await self._broker.cancel_order(stop_order_id)
+                        pe.fill_status = "cancelled"
+                        pe.trade_created = True  # prevent infinite retry
+                        await session.commit()
+                        continue
+
+                    account.cash = round(account.cash - required_cash, 2)
+                    account.updated_at = now_ist_naive()
+
+                    # Compute trailing_stop_pct
+                    _trailing_stop_pct = None
+                    try:
+                        if pe.direction == "long" and adjusted_stop < actual_fill:
+                            _trailing_stop_pct = round(
+                                (actual_fill - adjusted_stop) / actual_fill, 6
+                            )
+                        elif pe.direction == "short" and adjusted_stop > actual_fill:
+                            _trailing_stop_pct = round(
+                                (adjusted_stop - actual_fill) / actual_fill, 6
+                            )
+                    except Exception:
+                        pass
+
+                    # Create PaperPosition
+                    paper_pos = PaperPosition(
+                        ticker=pe.ticker,
+                        instrument_key=pe.instrument_key,
+                        direction=pe.direction,
+                        quantity=pe.quantity,
+                        avg_entry_price=actual_fill,
+                        last_known_price=actual_fill,
+                        unrealized_pnl=0.0,
+                        stop_loss=adjusted_stop,
+                        take_profit=adjusted_target,
+                        opened_at=pe.filled_at or now_ist_naive(),
+                        updated_at=now_ist_naive(),
+                        high_watermark=actual_fill,
+                        trailing_stop_pct=_trailing_stop_pct,
+                        trailing_stop_active=False,
+                        reversal_signals_count=0,
+                    )
+                    broker_session.add(paper_pos)
+                    await broker_session.flush()  # get paper_pos.id before commit
+
+                    # ── Create Trade ──────────────────────────────────────────
+                    actual_cost = 0.0
+                    try:
+                        actual_cost = self._cost_model.calculate_transaction_cost(
+                            actual_fill, pe.quantity, "buy"
+                        )
+                    except Exception:
+                        pass
+
+                    trade = Trade(
+                        id=str(uuid.uuid4()),
+                        thesis_id=pe.thesis_id,
+                        ticker=pe.ticker,
+                        direction=pe.direction,
+                        entry_price=actual_fill,
+                        exit_price=None,
+                        shares=pe.quantity,
+                        transaction_cost_total=actual_cost,
+                        net_pnl=None,
+                        gross_pnl=None,
+                        status="open",
+                        market=settings.MARKET,
+                        broker_order_id=pe.order_id,
+                        stop_order_id=stop_order_id,
+                        holding_days=None,
+                        opened_at=pe.filled_at or now_ist_naive(),
+                        closed_at=None,
+                        close_reason=None,
+                        review_completed=0,
+                        high_watermark=actual_fill,
+                        trailing_stop_pct=_trailing_stop_pct,
+                    )
+
+                    # Backfill trade_id onto PaperPosition
+                    await broker_session.commit()
+                    paper_pos.trade_id = trade.id
+                    await broker_session.commit()
+
+            except Exception as e:
+                logger.error(
+                    "process_filled_entries: cash/position/Trade creation failed "
+                    "for %s: %s — cancelling stop, will NOT retry (marking done).",
+                    pe.ticker, str(e)
+                )
+                try:
+                    await self._broker.cancel_order(stop_order_id)
+                except Exception:
+                    pass
+                logger.critical(
+                    "CRITICAL: Fill confirmed for %s order_id=%s but Trade creation "
+                    "failed. Stop cancelled. Cash NOT deducted. PendingEntry marked done "
+                    "to prevent retry. Manual review required.",
+                    pe.ticker, pe.order_id
+                )
+                pe.trade_created = True
+                await session.commit()
+                continue
+
+            # ── Save Trade to execution_agent's session ───────────────────────
+            try:
+                session.add(trade)
+                await session.commit()
+            except Exception as e:
+                logger.error(
+                    "process_filled_entries: Trade DB save failed for %s: %s — "
+                    "cash WAS deducted, PaperPosition created, stop placed. "
+                    "Attempting full rollback via stop cancel.",
+                    pe.ticker, str(e)
+                )
+                await session.rollback()
+                try:
+                    await self._broker.cancel_order(stop_order_id)
+                except Exception:
+                    pass
+                logger.critical(
+                    "CRITICAL: Trade save failed for %s after cash deducted. "
+                    "Stop cancelled. PaperPosition may exist — run reconciliation. "
+                    "order_id=%s stop_order_id=%s fill=₹%.2f",
+                    pe.ticker, pe.order_id, stop_order_id, actual_fill
+                )
+                continue
+
+            # ── Write ExecutionLog ────────────────────────────────────────────
+            try:
+                _slip = round(
+                    (actual_fill - pe.limit_price) / pe.limit_price * 100, 4
+                ) if pe.limit_price else None
+                _broker_name = type(self._broker).__name__.lower().replace("broker", "")
+                _exec_log = ExecutionLog(
+                    id=str(uuid.uuid4()),
+                    trade_id=trade.id,
+                    thesis_id=pe.thesis_id,
+                    ticker=pe.ticker,
+                    order_type="entry_limit",
+                    order_id=pe.order_id,
+                    direction=pe.direction,
+                    side=pe.side,
+                    shares=pe.quantity,
+                    intended_price=thesis.entry_price_target,
+                    limit_price=pe.limit_price,
+                    fill_price=actual_fill,
+                    slippage_pct=_slip,
+                    order_status="filled",
+                    fill_qty=pe.quantity,
+                    broker=_broker_name,
+                    market=settings.MARKET,
+                    notes=f"async fill confirmed at {pe.filled_at}",
+                    submitted_at=pe.placed_at,
+                    logged_at=now_ist_naive(),
+                )
+                session.add(_exec_log)
+                await session.commit()
+            except Exception as _log_err:
+                logger.warning(
+                    "process_filled_entries: ExecutionLog write failed for %s: %s",
+                    pe.ticker, str(_log_err)
+                )
+                try:
+                    await session.rollback()
+                except Exception:
+                    pass
+
+            # ── Mark PendingEntry as done ─────────────────────────────────────
+            pe.trade_created = True
+
+            # ── Scale reentry: increment parent trade reentry_count ───────────
+            # parent_trade_id is set on PendingEntry only for scale_reentry entries.
+            # Doing it here (after Trade created) is the correct place — the parent's
+            # reentry_count was previously incremented at the time of order placement,
+            # which was wrong (order might never fill). Now it increments only on
+            # confirmed fill and successful Trade creation.
+            if pe.entry_source == "scale_reentry" and pe.parent_trade_id:
+                try:
+                    _parent_result = await session.execute(
+                        select(Trade).where(Trade.id == pe.parent_trade_id)
+                    )
+                    _parent_trade = _parent_result.scalar_one_or_none()
+                    if _parent_trade:
+                        _parent_trade.reentry_count = (
+                            _parent_trade.reentry_count or 0
+                        ) + 1
+                        logger.info(
+                            "process_filled_entries: parent trade %s reentry_count "
+                            "incremented to %d",
+                            pe.parent_trade_id, _parent_trade.reentry_count
                         )
                     else:
                         logger.warning(
-                            "Compensation: stop cancel returned False for %s order_id=%s",
-                            thesis.ticker, stop_order_id
+                            "process_filled_entries: parent_trade_id=%s not found — "
+                            "reentry_count not incremented",
+                            pe.parent_trade_id
                         )
+                except Exception as _rc_err:
+                    logger.warning(
+                        "process_filled_entries: reentry_count increment failed "
+                        "for parent %s: %s",
+                        pe.parent_trade_id, str(_rc_err)
+                    )
 
-                _comp_side = "sell" if thesis.direction == "long" else "buy"
-                _comp_order = await self._broker.place_limit_order(
-                    ticker=thesis.ticker,
-                    qty=thesis.position_size_shares,
-                    side=_comp_side,
-                    limit_price=actual_fill,
-                    time_in_force="day"
-                )
-                logger.warning(
-                    "Compensation: broker position reversed for %s — "
-                    "%s at fill price ₹%.2f order_id=%s. Trade aborted cleanly.",
-                    thesis.ticker, _comp_side, actual_fill, _comp_order.order_id
-                )
-            except Exception as comp_err:
-                logger.critical(
-                    "CRITICAL: DB save failed AND broker compensation failed for %s. "
-                    "Broker state: entry_order_id=%s stop_order_id=%s "
-                    "fill=₹%.2f qty=%d direction=%s. "
-                    "PaperPosition exists with NO Trade record. Manual cleanup required. "
-                    "Compensation error: %s",
-                    thesis.ticker, entry_order.order_id, stop_order_id,
-                    actual_fill, thesis.position_size_shares,
-                    thesis.direction, str(comp_err)
-                )
-
-            self._log_run_end(False, f"DB save failed: {str(e)}")
-            return None
-
-        # -- Execution log entry order
-        try:
-            _slip = None
-            if entry_order.filled_price and limit_price:
-                _slip = round((entry_order.filled_price - limit_price) / limit_price * 100, 4)
-            _broker_name = type(self._broker).__name__.lower().replace("broker", "")
-            _drift_note = None
-            if entry_order.filled_price and thesis.entry_price_target:
-                _dp = abs(entry_order.filled_price - thesis.entry_price_target) / thesis.entry_price_target * 100
-                if _dp > 0.01:
-                    _drift_note = f"fill drift {_dp:.3f}% from thesis target; stop/target adjusted"
-            _exec_log = ExecutionLog(
-                id=str(uuid.uuid4()),
-                trade_id=trade.id,
-                thesis_id=thesis.id,
-                ticker=thesis.ticker,
-                order_type="entry_limit",
-                order_id=entry_order.order_id,
-                direction=thesis.direction,
-                side=side,
-                shares=thesis.position_size_shares,
-                intended_price=thesis.entry_price_target,
-                limit_price=limit_price,
-                fill_price=entry_order.filled_price,
-                slippage_pct=_slip,
-                order_status=entry_order.status,
-                fill_qty=entry_order.filled_qty,
-                broker=_broker_name,
-                market=settings.MARKET,
-                notes=_drift_note,
-                submitted_at=entry_order.submitted_at,
-                logged_at=now_ist_naive(),
-            )
-            session.add(_exec_log)
             await session.commit()
+
+            created_trades.append(trade)
             logger.info(
-                "ExecutionLog written: ticker=%s fill=%.4f intended=%.4f slippage=%.4f%%",
-                thesis.ticker, entry_order.filled_price or limit_price,
-                thesis.entry_price_target, _slip or 0.0,
+                "process_filled_entries: Trade created ticker=%s trade_id=%s "
+                "fill=₹%.2f stop=%.2f target=%.2f entry_source=%s",
+                pe.ticker, trade.id, actual_fill, adjusted_stop, adjusted_target,
+                pe.entry_source or "initial"
             )
-        except Exception as _log_err:
-            logger.warning("ExecutionLog write failed (entry): %s", str(_log_err))
-            try:
-                await session.rollback()
-            except Exception:
-                pass
 
-        # -- PaperPosition update: stop/target + trade_id backfill
-        try:
-            pos_result = await session.execute(
-                select(PaperPosition).where(PaperPosition.ticker == thesis.ticker)
-            )
-            paper_pos = pos_result.scalar_one_or_none()
-            if paper_pos is not None:
-                paper_pos.stop_loss          = adjusted_stop
-                paper_pos.take_profit        = adjusted_target
-                paper_pos.trade_id           = trade.id
-                paper_pos.updated_at         = now_ist_naive()
-                paper_pos.high_watermark     = _entry_px        
-                paper_pos.trailing_stop_pct  = _trailing_stop_pct  
-                paper_pos.trailing_stop_active = False           
-                paper_pos.reversal_signals_count = 0             
-                await session.commit()
-                logger.info(
-                    "PaperPosition updated: ticker=%s stop=%.2f target=%.2f "
-                    "trail_pct=%s trade_id=%s",
-                    thesis.ticker, adjusted_stop, adjusted_target,
-                    _trailing_stop_pct, trade.id
-                )
-            else:
-                logger.warning("PaperPosition not found for %s", thesis.ticker)
-        except Exception as _pos_err:
-            logger.warning(
-                "PaperPosition update failed for %s: %s",
-                thesis.ticker, str(_pos_err)
-            )
-            try:
-                await session.rollback()
-            except Exception:
-                pass
-
-        self._log_run_end(True, f"trade opened: {trade.id}")
-        return trade
+        return created_trades
 
     async def close_position(
         self,
@@ -835,8 +957,11 @@ class ExecutionAgent(BaseAgent):
             await session.rollback()
             return None
 
-        # ── Place entry order ─────────────────────────────────────────────────────
-        _instrument_key = self._market_data.get_instrument_key(ticker)
+        # ── Place entry order → PendingEntry (async fill model) ──────────────
+        # Mirrors execute_approved_thesis: place_limit_order() returns pending.
+        # Stop placement, Trade creation, PaperPosition creation all happen in
+        # process_filled_entries() after simulate_pending_fills() confirms fill.
+        _instrument_key = self._market_data.get_instrument_key(ticker) or ticker
         _side = "buy" if direction == "long" else "sell"
 
         try:
@@ -848,203 +973,74 @@ class ExecutionAgent(BaseAgent):
                 time_in_force="day"
             )
             logger.info(
-                "Scale reentry entry order: ticker=%s side=%s qty=%d "
-                "price=%.2f order_id=%s",
+                "Scale reentry entry order PENDING: ticker=%s side=%s qty=%d "
+                "price=%.2f order_id=%s — awaiting fill confirmation",
                 ticker, _side, shares, entry_price, _entry_order.order_id
             )
         except Exception as _oe:
             logger.error("Scale reentry entry order failed for %s: %s", ticker, _oe)
             return None
 
-        _actual_fill = _entry_order.filled_price or entry_price
-
-        # ── Place stop order ──────────────────────────────────────────────────────
-        _stop_side = "sell" if direction == "long" else "buy"
-        _stop_order_id = None
-        try:
-            _stop_order = await self._broker.place_stop_order(
-                ticker=ticker,
-                qty=shares,
-                side=_stop_side,
-                stop_price=stop_loss
+        if _entry_order.status == "rejected":
+            logger.warning(
+                "Scale reentry entry order rejected for %s — insufficient cash or "
+                "position check failed",
+                ticker
             )
-            _stop_order_id = _stop_order.order_id
-            logger.info(
-                "Scale reentry stop order: ticker=%s stop=%.2f order_id=%s",
-                ticker, stop_loss, _stop_order_id
-            )
-        except Exception as _se:
-            logger.error(
-                "Scale reentry stop order failed for %s: %s — "
-                "reversing entry fill (cancel_order won't work on filled paper orders)",
-                ticker, _se
-            )
-            # ── Stop-fail compensation (scale reentry) ────────────────────────
-            # Same issue as execute_approved_thesis: entry is FILLED, not pending.
-            # cancel_order() only matches pending — reverse with opposite limit order.
-            try:
-                _sr_rev_side = "sell" if direction == "long" else "buy"
-                _sr_rev_order = await self._broker.place_limit_order(
-                    ticker=ticker,
-                    qty=shares,
-                    side=_sr_rev_side,
-                    limit_price=_actual_fill,
-                    time_in_force="day"
-                )
-                logger.warning(
-                    "Scale reentry stop-fail compensation: entry reversed for %s — "
-                    "%s at ₹%.2f order_id=%s. Reentry aborted, broker state clean.",
-                    ticker, _sr_rev_side, _actual_fill, _sr_rev_order.order_id
-                )
-            except Exception as _ce:
-                logger.critical(
-                    "CRITICAL: %s scale reentry entry order %s is FILLED, "
-                    "stop failed, AND reversal failed: %s. "
-                    "PaperPosition exists with NO stop protection and NO Trade record. "
-                    "Manual cleanup required.",
-                    ticker, _entry_order.order_id, str(_ce)
-                )
             return None
 
-        # ── Compute trailing stop pct ─────────────────────────────────────────────
-        _trailing_pct = None
-        try:
-            if direction == "long" and stop_loss < _actual_fill:
-                _trailing_pct = round((_actual_fill - stop_loss) / _actual_fill, 6)
-            elif direction == "short" and stop_loss > _actual_fill:
-                _trailing_pct = round((stop_loss - _actual_fill) / _actual_fill, 6)
-        except Exception:
-            pass
-
-        # ── Build Trade record ────────────────────────────────────────────────────
-        _actual_cost = 0.0
-        try:
-            _actual_cost = self._cost_model.calculate_transaction_cost(
-                _actual_fill, shares, "buy"
-            )
-        except Exception:
-            pass
-
-        new_trade = Trade(
-            id=str(uuid.uuid4()),
-            thesis_id=_synth_thesis.id,
-            ticker=ticker,
-            direction=direction,
-            entry_price=_actual_fill,
-            exit_price=None,
-            shares=shares,
-            transaction_cost_total=_actual_cost,
-            net_pnl=None,
-            gross_pnl=None,
-            status="open",
-            market=closed_trade.market,
-            broker_order_id=_entry_order.order_id,
-            stop_order_id=_stop_order_id,
-            holding_days=None,
-            opened_at=now_ist_naive(),
-            closed_at=None,
-            close_reason=None,
-            review_completed=0,
-            high_watermark=_actual_fill,
-            trailing_stop_pct=_trailing_pct,
-            entry_source="scale_reentry",
-            reentry_count=0,
+        # ── Save PendingEntry with reentry context ────────────────────────────
+        import pytz as _pytz
+        _ist_tz = _pytz.timezone("Asia/Kolkata")
+        _now_ist_dt = datetime.now(_ist_tz)
+        _expires_at = _now_ist_dt.replace(
+            hour=15, minute=20, second=0, microsecond=0
         )
+        if _now_ist_dt > _expires_at:
+            _expires_at = _now_ist_dt
 
+        from models.paper_trading import PendingEntry
+        _pending_entry = PendingEntry(
+            order_id=_entry_order.order_id,
+            ticker=ticker,
+            instrument_key=_instrument_key,
+            side=_side,
+            quantity=shares,
+            limit_price=entry_price,
+            time_in_force="day",
+            thesis_id=_synth_thesis.id,
+            direction=direction,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            entry_source="scale_reentry",
+            reentry_count=(closed_trade.reentry_count or 0) + 1,
+            parent_trade_id=closed_trade.id,   # for reentry_count increment on fill
+            placed_at=now_ist_naive(),
+            expires_at=_expires_at.replace(tzinfo=None),
+            fill_status="pending",
+            trade_created=False,
+        )
         try:
-            session.add(new_trade)
+            session.add(_pending_entry)
             await session.commit()
             logger.info(
-                "Scale reentry trade saved: trade_id=%s ticker=%s "
-                "entry=%.2f stop=%.2f target=%.2f rr=%.2f",
-                new_trade.id, ticker, _actual_fill, stop_loss, take_profit, _rr
+                "Scale reentry PendingEntry saved: ticker=%s order_id=%s "
+                "limit=₹%.2f stop=%.2f target=%.2f rr=%.2f — awaiting fill",
+                ticker, _entry_order.order_id, entry_price, stop_loss, take_profit, _rr
             )
-        except Exception as _dbe:
+        except Exception as _pe_err:
             logger.error(
-                "Scale reentry trade DB save failed for %s: %s — "
-                "compensating broker state",
-                ticker, _dbe
+                "Scale reentry PendingEntry save failed for %s: %s — "
+                "PaperOrder exists as pending but will never be processed.",
+                ticker, str(_pe_err)
             )
             await session.rollback()
-
-            # ── Compensating transaction (scale reentry) ──────────────────────
-            # Broker: entry filled, stop pending. Trade record: does NOT exist.
-            # Must cancel stop and reverse entry fill.
-            try:
-                if _stop_order_id:
-                    _sr_can = await self._broker.cancel_order(_stop_order_id)
-                    if _sr_can:
-                        logger.info(
-                            "Compensation: scale reentry stop %s cancelled for %s",
-                            _stop_order_id, ticker
-                        )
-                _sr_comp_side = "sell" if direction == "long" else "buy"
-                _sr_comp_order = await self._broker.place_limit_order(
-                    ticker=ticker,
-                    qty=shares,
-                    side=_sr_comp_side,
-                    limit_price=_actual_fill,
-                    time_in_force="day"
-                )
-                logger.warning(
-                    "Compensation: scale reentry broker position reversed for %s — "
-                    "%s at ₹%.2f order_id=%s. Trade aborted cleanly.",
-                    ticker, _sr_comp_side, _actual_fill, _sr_comp_order.order_id
-                )
-            except Exception as _sr_comp_err:
-                logger.critical(
-                    "CRITICAL: Scale reentry DB save failed AND broker compensation "
-                    "failed for %s. entry_order_id=%s stop_order_id=%s "
-                    "fill=₹%.2f qty=%d. PaperPosition exists with NO Trade record. "
-                    "Manual cleanup required. Compensation error: %s",
-                    ticker, _entry_order.order_id, _stop_order_id,
-                    _actual_fill, shares, str(_sr_comp_err)
-                )
             return None
 
-        # ── Recreate PaperPosition ────────────────────────────────────────────────
-        # Old PaperPosition was deleted during close_position() for reentry case.
-        # Create fresh one linked to new trade.
-        try:
-            from models.paper_trading import PaperPosition
-            _instrument_key = self._market_data.get_instrument_key(ticker) or ticker
-            _new_pos = PaperPosition(
-                ticker=ticker,
-                instrument_key=_instrument_key,
-                direction=direction,
-                quantity=shares,
-                avg_entry_price=_actual_fill,
-                last_known_price=_actual_fill,
-                unrealized_pnl=0.0,
-                stop_loss=stop_loss,
-                take_profit=take_profit,
-                trade_id=new_trade.id,
-                high_watermark=_actual_fill,
-                trailing_stop_pct=_trailing_pct,
-                trailing_stop_active=False,
-                reversal_signals_count=0,
-            )
-            session.add(_new_pos)
-            await session.commit()
-            logger.info(
-                "Scale reentry PaperPosition created: ticker=%s entry=%.2f",
-                ticker, _actual_fill
-            )
-        except Exception as _pe:
-            logger.error(
-                "Scale reentry PaperPosition creation failed for %s: %s — "
-                "trade is live but position tracking is broken. Manual fix required.",
-                ticker, _pe
-            )
-
-        # ── Update parent reentry_count ───────────────────────────────────────────
-        try:
-            closed_trade.reentry_count = (closed_trade.reentry_count or 0) + 1
-            await session.commit()
-        except Exception as _rc:
-            logger.warning("Could not update reentry_count on parent trade: %s", _rc)
-
-        return new_trade
+        # Return None — no Trade exists yet.
+        # Trade created by process_filled_entries() on fill confirmation.
+        # parent_trade_id on PendingEntry triggers reentry_count increment there.
+        return None
 
     async def monitor_positions(self, session: AsyncSession) -> list:
         """

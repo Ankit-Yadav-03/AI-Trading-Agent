@@ -217,6 +217,54 @@ def _default_regime() -> dict:
     }
 
 
+async def _get_conservative_day_pnl_pct(session_factory, initial_capital: float) -> float:
+    """
+    Conservative fallback for day P&L when broker.get_portfolio_state() fails.
+
+    Reads unrealized PnL directly from PaperPosition records in SQLite.
+    Used ONLY when live broker fetch fails — ensures the daily loss limit
+    check is never silently bypassed due to a broker API error.
+
+    Returns day_pnl_pct as a negative float if losing (e.g. -6.5 means -6.5%).
+    Returns 0.0 if no positions found (safe — no loss detected).
+    Returns -999.0 as sentinel if even DB read fails — caller must HALT.
+
+    Why conservative: unrealized_pnl in PaperPosition may be slightly stale
+    (last updated on previous monitor tick), but it's the best available signal
+    when the broker is unreachable. Better to halt on stale data than to trade
+    blind on a day where losses may already exceed the limit.
+    """
+    try:
+        from models.paper_trading import PaperPosition
+        async with session_factory() as session:
+            result = await session.execute(select(PaperPosition))
+            positions = result.scalars().all()
+
+        if not positions:
+            return 0.0  # No open positions — no unrealized loss possible
+
+        total_unrealized = sum(
+            p.unrealized_pnl for p in positions
+            if p.unrealized_pnl is not None
+        )
+        base = initial_capital if initial_capital and initial_capital > 0 else 50_000.0
+        pct = (total_unrealized / base) * 100
+        logger.warning(
+            "Conservative day P&L fallback: unrealized_pnl=%.2f pct=%.3f%% "
+            "(from %d PaperPosition records, base=%.2f)",
+            total_unrealized, pct, len(positions), base
+        )
+        return round(pct, 3)
+
+    except Exception as e:
+        logger.error(
+            "Conservative day P&L fallback ALSO failed: %s — "
+            "returning sentinel -999 to force HALT",
+            str(e)
+        )
+        return -999.0  # Sentinel: caller must HALT unconditionally
+
+
 async def check_halt_flag(session_factory) -> bool:
     """Return True if HALT_FLAG is set."""
     try:
@@ -894,40 +942,108 @@ async def run_analysis_cycle(
                 available_cash, _MIN_POSITION_VALUE
             )
         
-        # Daily loss limit check
-        # FIXED: guard against None portfolio (broker fetch failed)
-        # FIXED: replaced silent except pass with logged error
-        if portfolio is not None:
-            try:
-                if portfolio.day_pnl_pct <= -(settings.MAX_DAILY_LOSS_PCT * 100):
-                    logger.critical(
-                        "DAILY LOSS LIMIT HIT: %.2f%% - setting HALT_FLAG",
-                        portfolio.day_pnl_pct
-                    )
-                    async with session_factory() as session:
-                        await _set_halt_flag(
-                            session,
-                            reason=f"Daily loss limit hit: {portfolio.day_pnl_pct:.2f}%"
-                        )
-                    if ws_manager:
-                        await ws_manager.broadcast({
-                            "type": "error",
-                            "message": (
-                                f"HALT: Daily loss limit hit "
-                                f"({portfolio.day_pnl_pct:.2f}%). All trading halted."
-                            )
-                        })
-                    return
-            except Exception as e:
-                logger.error(
-                    "Daily loss limit check failed - halt enforcement skipped: %s",
-                    str(e)
+        # ── Daily loss limit check (UNCONDITIONAL) ───────────────────────────
+        # This check must NEVER be skipped, even when broker fetch fails.
+        # When portfolio is available, use live day_pnl_pct.
+        # When portfolio fetch failed, use conservative DB fallback.
+        # If even the fallback fails, HALT — cannot verify loss exposure.
+        #
+        # The check runs HERE, before any ticker analysis or trade execution,
+        # so a loss-limit breach always aborts the cycle before any new orders.
+        try:
+            if portfolio is not None:
+                _day_pnl_pct = portfolio.day_pnl_pct
+                _pnl_source = "live broker"
+            else:
+                # Broker fetch failed — use conservative PaperPosition fallback
+                logger.warning(
+                    "Portfolio fetch failed — using conservative DB fallback "
+                    "for daily loss limit check. Trading continues only if "
+                    "fallback confirms loss is within limit."
                 )
-        else:
-            logger.warning(
-                "Portfolio fetch failed - daily loss limit check skipped. "
-                "Manual review recommended."
+                _day_pnl_pct = await _get_conservative_day_pnl_pct(
+                    session_factory,
+                    initial_capital=portfolio_value  # uses default 50_000 if fetch failed
+                )
+                _pnl_source = "DB fallback (broker unreachable)"
+
+            _loss_limit_pct = -(settings.MAX_DAILY_LOSS_PCT * 100)
+
+            if _day_pnl_pct == -999.0:
+                # Sentinel: both broker and DB fallback failed
+                # Cannot verify loss exposure — HALT unconditionally
+                logger.critical(
+                    "HALT: Cannot verify daily P&L — broker fetch failed AND "
+                    "DB fallback failed. Setting HALT_FLAG as safety measure."
+                )
+                async with session_factory() as session:
+                    await _set_halt_flag(
+                        session,
+                        reason="Cannot verify daily P&L: broker unreachable and DB fallback failed"
+                    )
+                if ws_manager:
+                    await ws_manager.broadcast({
+                        "type": "error",
+                        "message": (
+                            "HALT: Cannot verify daily P&L. "
+                            "Broker unreachable and DB fallback failed. Trading halted."
+                        )
+                    })
+                return
+
+            if _day_pnl_pct <= _loss_limit_pct:
+                logger.critical(
+                    "DAILY LOSS LIMIT HIT: %.2f%% (source=%s limit=%.2f%%) "
+                    "— setting HALT_FLAG",
+                    _day_pnl_pct, _pnl_source, _loss_limit_pct
+                )
+                async with session_factory() as session:
+                    await _set_halt_flag(
+                        session,
+                        reason=(
+                            f"Daily loss limit hit: {_day_pnl_pct:.2f}% "
+                            f"(source={_pnl_source})"
+                        )
+                    )
+                if ws_manager:
+                    await ws_manager.broadcast({
+                        "type": "error",
+                        "message": (
+                            f"HALT: Daily loss limit hit "
+                            f"({_day_pnl_pct:.2f}% via {_pnl_source}). "
+                            f"All trading halted."
+                        )
+                    })
+                return
+
+            logger.info(
+                "Daily loss limit check passed: %.2f%% (source=%s limit=%.2f%%)",
+                _day_pnl_pct, _pnl_source, _loss_limit_pct
             )
+
+        except Exception as e:
+            # Catching this is last resort only — the fallback logic above
+            # already handles expected failure paths.
+            # An exception here means something structurally wrong (e.g. DB down).
+            # HALT — do not trade when loss verification itself is broken.
+            logger.critical(
+                "HALT: Daily loss limit check raised unexpected exception: %s — "
+                "setting HALT_FLAG as safety measure.",
+                str(e)
+            )
+            try:
+                async with session_factory() as session:
+                    await _set_halt_flag(
+                        session,
+                        reason=f"Daily loss limit check failed unexpectedly: {str(e)}"
+                    )
+            except Exception as _hf_err:
+                logger.critical(
+                    "HALT_FLAG could not be written either: %s — "
+                    "system in unknown state. Returning from cycle.",
+                    str(_hf_err)
+                )
+            return
 
         # ── Skip analysis if at regime-appropriate position cap ───────────────
         _regime_trend = market_regime.get("trend", "unknown")
@@ -1671,13 +1787,57 @@ async def run_analysis_cycle(
 
 
 async def run_position_monitor(execution_agent, session_factory, ws_manager=None):
-    """Monitor open positions every 5 minutes during market hours."""
+    """
+    Monitor open positions every 5 minutes during market hours.
+
+    Sequence (order matters):
+      1. simulate_pending_fills()  — check pending limit orders against OHLCV,
+                                     mark filled ones, cancel EOD-expired ones
+      2. process_filled_entries()  — for newly-filled entries: place stop,
+                                     deduct cash, create PaperPosition + Trade
+      3. monitor_positions()       — check existing open trades for stop/target
+                                     triggers, trailing stop updates, reversal checks
+    """
     if not execution_agent._calendar.is_market_open_now():
         return
 
     if await check_halt_flag(session_factory):
         return
 
+    # ── Step 1: simulate pending limit order fills ────────────────────────────
+    try:
+        filled_order_ids = await execution_agent._broker.simulate_pending_fills()
+        if filled_order_ids:
+            logger.info(
+                "run_position_monitor: %d pending orders filled this tick: %s",
+                len(filled_order_ids), filled_order_ids
+            )
+    except Exception as e:
+        logger.error("simulate_pending_fills error: %s", str(e))
+        filled_order_ids = []
+
+    # ── Step 2: process confirmed fills → Trade + stop + PaperPosition ────────
+    try:
+        async with session_factory() as session:
+            new_trades = await execution_agent.process_filled_entries(session)
+
+        if new_trades and ws_manager:
+            for trade in new_trades:
+                await ws_manager.broadcast({
+                    "type": "trade_opened",
+                    "trade_id": trade.id,
+                    "ticker": trade.ticker,
+                    "direction": trade.direction,
+                    "entry_price": trade.entry_price,
+                    "message": (
+                        f"Entry filled: {trade.ticker} {trade.direction} "
+                        f"@ ₹{trade.entry_price:.2f}"
+                    )
+                })
+    except Exception as e:
+        logger.error("process_filled_entries error: %s", str(e))
+
+    # ── Step 3: monitor existing open positions ───────────────────────────────
     try:
         async with session_factory() as session:
             triggered = await execution_agent.monitor_positions(session)
