@@ -185,7 +185,7 @@ class PaperBroker(BrokerInterface):
     # ORDER PLACEMENT
     # ─────────────────────────────────────────────────────────────────────────
 
-    async def place_limit_order(
+    async def _place_limit_order_immediate(
         self,
         ticker: str,
         qty: int,
@@ -194,23 +194,196 @@ class PaperBroker(BrokerInterface):
         time_in_force: str = "day"
     ) -> OrderResult:
         """
-        Record a pending limit order. Does NOT fill immediately.
+        Immediate synchronous fill for exit/close orders.
 
-        Returns OrderResult(status="pending") always — fill happens asynchronously
-        via simulate_pending_fills() on the next position monitor tick (every 5 min).
+        Called by place_limit_order(immediate=True).
+        Fills at limit_price ± FILL_SLIPPAGE_PCT, deducts/restores cash,
+        updates or closes PaperPosition, and writes PaperOrder audit record.
 
-        Why no instant fill:
-          Instant fill overstates paper P&L by assuming every limit order fills at
-          the requested price regardless of whether the market ever traded there.
-          Candle-crossing simulation is the minimum realistic model for swing trading.
-
-        Cash is NOT deducted here — deducted only on confirmed fill.
-        PaperPosition is NOT created here — created only on confirmed fill.
-
-        The caller (execution_agent) must create a PendingEntry record immediately
-        after this returns, containing the full thesis context needed for post-fill
-        Trade creation and stop placement.
+        This is the original instant-fill logic, preserved for exits only.
+        Entry orders must use the async pending path (immediate=False).
         """
+        _FILL_SLIPPAGE_PCT = 0.0005  # 5 bps
+
+        start = time.monotonic()
+        order_id = str(uuid.uuid4())
+        instrument_key = self._data_client.get_instrument_key(ticker) or ticker
+        transaction_type = "BUY" if side.lower() == "buy" else "SELL"
+        realized_pnl = None
+
+        if side.lower() == "buy":
+            fill_price = round(limit_price * (1 + _FILL_SLIPPAGE_PCT), 2)
+        else:
+            fill_price = round(limit_price * (1 - _FILL_SLIPPAGE_PCT), 2)
+
+        async with self._session_factory() as session:
+            account = await self._get_or_create_account(session)
+            cash_before = account.cash
+
+            if side.lower() == "buy":
+                required_cash = fill_price * qty
+                if account.cash < required_cash:
+                    logger.warning(
+                        "Immediate fill rejected — insufficient cash: "
+                        "required=₹%.2f available=₹%.2f ticker=%s",
+                        required_cash, account.cash, ticker
+                    )
+                    return OrderResult(
+                        order_id=order_id,
+                        ticker=ticker,
+                        status="rejected",
+                        filled_price=None,
+                        filled_qty=None,
+                        submitted_at=now_ist_naive()
+                    )
+                account.cash = round(account.cash - required_cash, 2)
+                account.updated_at = now_ist_naive()
+
+                pos_result = await session.execute(
+                    select(PaperPosition).where(PaperPosition.ticker == ticker)
+                )
+                position = pos_result.scalar_one_or_none()
+                if position is None:
+                    position = PaperPosition(
+                        ticker=ticker,
+                        instrument_key=instrument_key,
+                        direction="long",
+                        quantity=qty,
+                        avg_entry_price=fill_price,
+                        last_known_price=fill_price,
+                        unrealized_pnl=0.0,
+                        opened_at=now_ist_naive(),
+                        updated_at=now_ist_naive(),
+                    )
+                    session.add(position)
+                else:
+                    total_qty  = position.quantity + qty
+                    total_cost = (position.avg_entry_price * position.quantity) + (fill_price * qty)
+                    position.avg_entry_price = round(total_cost / total_qty, 4)
+                    position.quantity = total_qty
+                    position.updated_at = now_ist_naive()
+
+            else:  # sell
+                pos_result = await session.execute(
+                    select(PaperPosition).where(PaperPosition.ticker == ticker)
+                )
+                position = pos_result.scalar_one_or_none()
+                if position is None or position.quantity < qty:
+                    avail = position.quantity if position else 0
+                    logger.warning(
+                        "Immediate fill rejected — insufficient position: "
+                        "ticker=%s required=%d available=%d",
+                        ticker, qty, avail
+                    )
+                    return OrderResult(
+                        order_id=order_id,
+                        ticker=ticker,
+                        status="rejected",
+                        filled_price=None,
+                        filled_qty=None,
+                        submitted_at=now_ist_naive()
+                    )
+
+                realized_pnl = round((fill_price - position.avg_entry_price) * qty, 2)
+                proceeds = round(fill_price * qty, 2)
+                account.cash = round(account.cash + proceeds, 2)
+                account.total_realized_pnl = round(
+                    account.total_realized_pnl + realized_pnl, 2
+                )
+                account.total_trades += 1
+                if realized_pnl > 0:
+                    account.winning_trades += 1
+                elif realized_pnl < 0:
+                    account.losing_trades += 1
+                account.updated_at = now_ist_naive()
+
+                if position.quantity == qty:
+                    await session.delete(position)
+                else:
+                    position.quantity -= qty
+                    position.updated_at = now_ist_naive()
+
+            paper_order = PaperOrder(
+                id=order_id,
+                ticker=ticker,
+                instrument_key=instrument_key,
+                order_type="limit",
+                side=side.lower(),
+                quantity=qty,
+                limit_price=limit_price,
+                fill_price=fill_price,
+                status="filled",
+                cash_before=cash_before,
+                cash_after=account.cash,
+                realized_pnl=realized_pnl,
+                placed_at=now_ist_naive(),
+                filled_at=now_ist_naive(),
+                notes="immediate=True (exit/close order)"
+            )
+            session.add(paper_order)
+            await session.commit()
+
+        # Sandbox smoke test — non-blocking
+        smoke_body = upstox_client.PlaceOrderV3Request(
+            quantity=qty,
+            product="D",
+            validity="DAY",
+            price=round(limit_price, 2),
+            instrument_token=instrument_key,
+            order_type="LIMIT",
+            transaction_type=transaction_type,
+            disclosed_quantity=0,
+            trigger_price=0.0,
+            is_amo=False,
+            slice=False
+        )
+        await self._sandbox_smoke_test(smoke_body)
+
+        latency = (time.monotonic() - start) * 1000
+        logger.info(
+            "Immediate paper limit fill: ticker=%s side=%s qty=%d "
+            "limit=₹%.2f fill=₹%.2f cash_after=₹%.2f latency=%.0fms",
+            ticker, side, qty, limit_price, fill_price, account.cash, latency
+        )
+
+        return OrderResult(
+            order_id=order_id,
+            ticker=ticker,
+            status="filled",
+            filled_price=fill_price,
+            filled_qty=qty,
+            submitted_at=now_ist_naive()
+        )
+
+    async def place_limit_order(
+        self,
+        ticker: str,
+        qty: int,
+        side: str,
+        limit_price: float,
+        time_in_force: str = "day",
+        immediate: bool = False
+    ) -> OrderResult:
+        """
+        Place a limit order.
+
+        immediate=False (default): records a pending PaperOrder, returns
+          status="pending". Fill happens asynchronously via simulate_pending_fills()
+          on the next position monitor tick (candle-crossing + volume check).
+          Used for all entry orders.
+
+        immediate=True: fills synchronously at limit_price ± slippage bps.
+          Executes the full cash/position update atomically in this call.
+          Used for exit/close orders where monitor_positions() already confirmed
+          price crossed the level — candle re-simulation would be redundant.
+          Also used internally for compensation/reversal orders.
+        """
+        if immediate:
+            return await self._place_limit_order_immediate(
+                ticker, qty, side, limit_price, time_in_force
+            )
+
+        # ── Async pending path (default for all entry orders) ─────────────────
         order_id = str(uuid.uuid4())
         instrument_key = self._data_client.get_instrument_key(ticker) or ticker
         transaction_type = "BUY" if side.lower() == "buy" else "SELL"
@@ -310,30 +483,36 @@ class PaperBroker(BrokerInterface):
         Returns list of order_ids that were confirmed filled this tick.
         These are consumed by execution_agent.process_filled_entries().
 
+        Stale entry expiry:
+          Entries placed on a previous trading day are expired immediately.
+          Prevents ghost fills where yesterday's limit is crossed by today's candle.
+
         EOD sweep:
           Orders with time_in_force="day" that are still pending at or after
           15:20 IST are cancelled automatically.
+
+        Per-entry isolation:
+          Each entry is processed in its own try/except with its own commit.
+          A DB error on one entry does not abort processing of subsequent entries.
         """
         from models.paper_trading import PendingEntry
         from utils.time_utils import now_ist_naive
         import pytz
 
-        # Config
-        FILL_SLIPPAGE_BPS = 5        # 5 bps = 0.05% adverse slippage on fill
-        FILL_MAX_VOLUME_PCT = 0.05   # order must be < 5% of candle volume
+        FILL_SLIPPAGE_BPS = 5
+        FILL_MAX_VOLUME_PCT = 0.05
 
         filled_order_ids: list[str] = []
 
-        # EOD check — cancel unfilled day orders at or after 15:20 IST
         ist = pytz.timezone("Asia/Kolkata")
-        now_ist = datetime.now(ist)
+        now_ist_dt = datetime.now(ist)
+        today_date = now_ist_dt.date()
         eod_cancel = (
-            now_ist.hour > 15 or
-            (now_ist.hour == 15 and now_ist.minute >= 20)
+            now_ist_dt.hour > 15 or
+            (now_ist_dt.hour == 15 and now_ist_dt.minute >= 20)
         )
 
         async with self._session_factory() as session:
-            # Load all pending PendingEntry records
             pe_result = await session.execute(
                 select(PendingEntry).where(PendingEntry.fill_status == "pending")
             )
@@ -348,136 +527,166 @@ class PaperBroker(BrokerInterface):
             )
 
             for pe in pending_entries:
-                # ── EOD cancellation ─────────────────────────────────────────
-                if eod_cancel and pe.time_in_force == "day":
-                    pe.fill_status = "expired"
-                    pe.filled_at = now_ist_naive()
-                    # Cancel the PaperOrder record too
-                    po_result = await session.execute(
-                        select(PaperOrder).where(PaperOrder.id == pe.order_id)
-                    )
-                    po = po_result.scalar_one_or_none()
-                    if po:
-                        po.status = "cancelled"
-                        po.notes = "EOD cancellation: unfilled day order at 15:20 IST"
-                    logger.info(
-                        "EOD cancel: pending entry order_id=%s ticker=%s",
-                        pe.order_id, pe.ticker
-                    )
-                    continue
-
-                # ── Fetch today's OHLCV candle ────────────────────────────────
+                # ── Per-entry isolation ───────────────────────────────────────
                 try:
-                    df = await self._data_client.get_ohlcv(pe.ticker, days=3)
-                    if df.empty:
-                        logger.warning(
-                            "simulate_pending_fills: empty OHLCV for %s — skip tick",
-                            pe.ticker
-                        )
-                        continue
 
-                    candle = df.iloc[-1]
-                    candle_high   = float(candle["high"])
-                    candle_low    = float(candle["low"])
-                    candle_volume = int(candle["volume"])
-
-                except Exception as e:
-                    logger.warning(
-                        "simulate_pending_fills: OHLCV fetch failed for %s: %s — skip tick",
-                        pe.ticker, str(e)
-                    )
-                    continue
-
-                # ── Candle-crossing check ─────────────────────────────────────
-                crossed = False
-                if pe.side == "buy" and candle_low <= pe.limit_price:
-                    crossed = True
-                elif pe.side == "sell" and candle_high >= pe.limit_price:
-                    crossed = True
-
-                if not crossed:
-                    logger.debug(
-                        "simulate_pending_fills: no cross for %s %s limit=%.2f "
-                        "candle_low=%.2f candle_high=%.2f",
-                        pe.ticker, pe.side, pe.limit_price, candle_low, candle_high
-                    )
-                    continue
-
-                # ── Volume check ──────────────────────────────────────────────
-                if candle_volume > 0:
-                    volume_participation = pe.quantity / candle_volume
-                    if volume_participation > FILL_MAX_VOLUME_PCT:
-                        logger.warning(
-                            "simulate_pending_fills: volume check FAILED for %s — "
-                            "order qty=%d is %.1f%% of candle volume=%d (max=%.1f%%). "
-                            "Order remains pending.",
-                            pe.ticker, pe.quantity,
-                            volume_participation * 100, candle_volume,
-                            FILL_MAX_VOLUME_PCT * 100
-                        )
-                        continue
-
-                # ── Confirmed fill ────────────────────────────────────────────
-                if pe.side == "buy":
-                    fill_price = round(
-                        pe.limit_price * (1 + FILL_SLIPPAGE_BPS / 10000), 2
-                    )
-                else:
-                    fill_price = round(
-                        pe.limit_price * (1 - FILL_SLIPPAGE_BPS / 10000), 2
-                    )
-
-                # Verify cash still available at fill time (may have changed
-                # if multiple orders are filling this tick)
-                if pe.side == "buy":
-                    account = await self._get_or_create_account(session)
-                    required = fill_price * pe.quantity
-                    if account.cash < required:
-                        logger.warning(
-                            "simulate_pending_fills: cash insufficient at fill time "
-                            "for %s — required=₹%.2f available=₹%.2f. "
-                            "Cancelling order.",
-                            pe.ticker, required, account.cash
-                        )
-                        pe.fill_status = "cancelled"
+                    # ── Stale entry expiry ────────────────────────────────────
+                    pe_placed_date = pe.placed_at.date() if pe.placed_at else None
+                    if pe_placed_date and pe_placed_date < today_date:
+                        pe.fill_status = "expired"
                         pe.filled_at = now_ist_naive()
                         po_result = await session.execute(
                             select(PaperOrder).where(PaperOrder.id == pe.order_id)
                         )
                         po = po_result.scalar_one_or_none()
                         if po:
-                            po.status = "cancelled"
-                            po.notes = "Cancelled at fill time: insufficient cash"
+                            po.status = "expired"
+                            po.notes = (
+                                f"Stale entry expired: placed={pe_placed_date} "
+                                f"today={today_date}. "
+                                f"Would have caused ghost fill against wrong day candle."
+                            )
+                        await session.commit()
+                        logger.warning(
+                            "Stale entry expired: order_id=%s ticker=%s "
+                            "placed=%s today=%s",
+                            pe.order_id, pe.ticker, pe_placed_date, today_date
+                        )
                         continue
 
-                # Mark PendingEntry as filled
-                pe.fill_status = "filled"
-                pe.fill_price = fill_price
-                pe.filled_at = now_ist_naive()
+                    # ── EOD cancellation ──────────────────────────────────────
+                    if eod_cancel and pe.time_in_force == "day":
+                        pe.fill_status = "expired"
+                        pe.filled_at = now_ist_naive()
+                        po_result = await session.execute(
+                            select(PaperOrder).where(PaperOrder.id == pe.order_id)
+                        )
+                        po = po_result.scalar_one_or_none()
+                        if po:
+                            po.status = "expired"
+                            po.notes = "EOD cancellation: unfilled day order at 15:20 IST"
+                        await session.commit()
+                        logger.info(
+                            "EOD cancel: pending entry order_id=%s ticker=%s",
+                            pe.order_id, pe.ticker
+                        )
+                        continue
 
-                # Update PaperOrder audit record
-                po_result = await session.execute(
-                    select(PaperOrder).where(PaperOrder.id == pe.order_id)
-                )
-                po = po_result.scalar_one_or_none()
-                if po:
-                    po.status = "filled"
-                    po.fill_price = fill_price
-                    po.filled_at = now_ist_naive()
-                    po.notes = (
-                        f"candle_low={candle_low:.2f} candle_high={candle_high:.2f} "
-                        f"candle_volume={candle_volume}"
+                    # ── Fetch today's OHLCV candle ────────────────────────────
+                    try:
+                        df = await self._data_client.get_ohlcv(pe.ticker, days=3)
+                        if df.empty:
+                            logger.warning(
+                                "simulate_pending_fills: empty OHLCV for %s — skip tick",
+                                pe.ticker
+                            )
+                            continue
+                        candle = df.iloc[-1]
+                        candle_high   = float(candle["high"])
+                        candle_low    = float(candle["low"])
+                        candle_volume = int(candle["volume"])
+                    except Exception as e:
+                        logger.warning(
+                            "simulate_pending_fills: OHLCV fetch failed for %s: %s — skip tick",
+                            pe.ticker, str(e)
+                        )
+                        continue
+
+                    # ── Candle-crossing check ─────────────────────────────────
+                    crossed = (
+                        (pe.side == "buy"  and candle_low  <= pe.limit_price) or
+                        (pe.side == "sell" and candle_high >= pe.limit_price)
+                    )
+                    if not crossed:
+                        logger.debug(
+                            "simulate_pending_fills: no cross for %s %s limit=%.2f "
+                            "candle_low=%.2f candle_high=%.2f",
+                            pe.ticker, pe.side, pe.limit_price, candle_low, candle_high
+                        )
+                        continue
+
+                    # ── Volume check ──────────────────────────────────────────
+                    if candle_volume > 0:
+                        vol_pct = pe.quantity / candle_volume
+                        if vol_pct > FILL_MAX_VOLUME_PCT:
+                            logger.warning(
+                                "simulate_pending_fills: volume check FAILED for %s — "
+                                "order qty=%d is %.1f%% of candle volume=%d (max=%.1f%%). "
+                                "Order remains pending.",
+                                pe.ticker, pe.quantity,
+                                vol_pct * 100, candle_volume, FILL_MAX_VOLUME_PCT * 100
+                            )
+                            continue
+
+                    # ── Compute fill price with slippage ──────────────────────
+                    if pe.side == "buy":
+                        fill_price = round(pe.limit_price * (1 + FILL_SLIPPAGE_BPS / 10000), 2)
+                    else:
+                        fill_price = round(pe.limit_price * (1 - FILL_SLIPPAGE_BPS / 10000), 2)
+
+                    # ── Cash availability check ───────────────────────────────
+                    if pe.side == "buy":
+                        account = await self._get_or_create_account(session)
+                        required = fill_price * pe.quantity
+                        if account.cash < required:
+                            logger.warning(
+                                "simulate_pending_fills: cash insufficient at fill time "
+                                "for %s — required=₹%.2f available=₹%.2f. Cancelling.",
+                                pe.ticker, required, account.cash
+                            )
+                            pe.fill_status = "cancelled"
+                            pe.filled_at = now_ist_naive()
+                            po_result = await session.execute(
+                                select(PaperOrder).where(PaperOrder.id == pe.order_id)
+                            )
+                            po = po_result.scalar_one_or_none()
+                            if po:
+                                po.status = "cancelled"
+                                po.notes = "Cancelled at fill time: insufficient cash"
+                            await session.commit()
+                            continue
+
+                    # ── Confirmed fill — commit independently ─────────────────
+                    pe.fill_status = "filled"
+                    pe.fill_price = fill_price
+                    pe.filled_at = now_ist_naive()
+
+                    po_result = await session.execute(
+                        select(PaperOrder).where(PaperOrder.id == pe.order_id)
+                    )
+                    po = po_result.scalar_one_or_none()
+                    if po:
+                        po.status = "filled"
+                        po.fill_price = fill_price
+                        po.filled_at = now_ist_naive()
+                        po.notes = (
+                            f"candle_low={candle_low:.2f} candle_high={candle_high:.2f} "
+                            f"candle_volume={candle_volume}"
+                        )
+
+                    await session.commit()
+                    filled_order_ids.append(pe.order_id)
+                    logger.info(
+                        "simulate_pending_fills: FILLED %s %s qty=%d "
+                        "limit=₹%.2f fill=₹%.2f candle_low=%.2f candle_high=%.2f",
+                        pe.ticker, pe.side, pe.quantity,
+                        pe.limit_price, fill_price, candle_low, candle_high
                     )
 
-                filled_order_ids.append(pe.order_id)
-                logger.info(
-                    "simulate_pending_fills: FILLED %s %s qty=%d "
-                    "limit=₹%.2f fill=₹%.2f candle_low=%.2f candle_high=%.2f",
-                    pe.ticker, pe.side, pe.quantity,
-                    pe.limit_price, fill_price, candle_low, candle_high
-                )
-
-            await session.commit()
+                except Exception as entry_err:
+                    # Per-entry isolation: log and skip, do NOT abort the loop.
+                    logger.error(
+                        "simulate_pending_fills: unexpected error on order_id=%s "
+                        "ticker=%s — skipping. Error: %s",
+                        pe.order_id, pe.ticker, str(entry_err)
+                    )
+                    try:
+                        await session.rollback()
+                    except Exception as rb_err:
+                        logger.error(
+                            "simulate_pending_fills: rollback failed for "
+                            "order_id=%s: %s", pe.order_id, str(rb_err)
+                        )
 
         logger.info(
             "simulate_pending_fills complete: %d filled, %d still pending",
@@ -578,28 +787,73 @@ class PaperBroker(BrokerInterface):
     # ─────────────────────────────────────────────────────────────────────────
 
     async def get_order_status(self, order_id: str) -> OrderResult:
-        """Return status of a paper order from SQLite."""
+        """
+        Return authoritative status of a paper order.
+
+        Check order PendingEntry first (source of truth for entry limit orders),
+        then fall back to PaperOrder (covers stop orders, close orders, and
+        entries that have been fully processed).
+
+        Status mapping:
+          PendingEntry.fill_status  → OrderResult.status
+          "pending"                 → "pending"
+          "filled"                  → "filled"
+          "cancelled"               → "cancelled"
+          "expired"                 → "expired"   (distinct from cancelled —
+                                                   EOD sweep or stale date expiry)
+
+        PaperOrder.status mapping (for orders not in PendingEntry):
+          "pending"                 → "pending"
+          "filled"                  → "filled"
+          "cancelled"               → "cancelled"
+          "expired"                 → "expired"
+        """
+        from models.paper_trading import PendingEntry
+
         async with self._session_factory() as session:
-            result = await session.execute(
-                select(PaperOrder).where(PaperOrder.id == order_id)
+            # Check PendingEntry first — authoritative for entry limit orders
+            pe_result = await session.execute(
+                select(PendingEntry).where(PendingEntry.order_id == order_id)
             )
-            order = result.scalar_one_or_none()
-            if not order:
+            pe = pe_result.scalar_one_or_none()
+            if pe is not None:
                 return OrderResult(
                     order_id=order_id,
-                    ticker="",
-                    status="pending",
-                    filled_price=None,
-                    filled_qty=None,
-                    submitted_at=now_ist_naive()
+                    ticker=pe.ticker,
+                    status=pe.fill_status,   # "pending", "filled", "cancelled", "expired"
+                    filled_price=pe.fill_price if pe.fill_status == "filled" else None,
+                    filled_qty=pe.quantity if pe.fill_status == "filled" else None,
+                    submitted_at=pe.placed_at
                 )
+
+            # Fall back to PaperOrder — covers stops, closes, and processed entries
+            po_result = await session.execute(
+                select(PaperOrder).where(PaperOrder.id == order_id)
+            )
+            order = po_result.scalar_one_or_none()
+            if order is not None:
+                return OrderResult(
+                    order_id=order_id,
+                    ticker=order.ticker,
+                    status=order.status,
+                    filled_price=order.fill_price,
+                    filled_qty=order.quantity if order.status == "filled" else None,
+                    submitted_at=order.placed_at
+                )
+
+            # Order not found in either table — return unknown
+            logger.warning(
+                "get_order_status: order_id=%s not found in PendingEntry "
+                "or PaperOrder tables",
+                order_id
+            )
             return OrderResult(
                 order_id=order_id,
-                ticker=order.ticker,
-                status=order.status,
-                filled_price=order.fill_price,
-                filled_qty=order.quantity if order.status == "filled" else None,
-                submitted_at=order.placed_at
+                ticker="",
+                status="unknown",
+                filled_price=None,
+                filled_qty=None,
+                submitted_at=now_ist_naive()
             )
 
     # ─────────────────────────────────────────────────────────────────────────

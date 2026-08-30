@@ -69,37 +69,70 @@ class VectorStore:
         query: str,
         market: str,
         n_results: int = _N_RESULTS_DEFAULT,
-        outcome_filter: Optional[str] = None
+        outcome_filter: Optional[str] = None,
+        market_regime: Optional[str] = None,
+        min_similarity: float = 0.35
     ) -> list:
         """
         Retrieve semantically similar trade memories, filtered by market.
         market filter is MANDATORY — always pass the current market config.
         Returns list of dicts with memory text and metadata.
+
+        Parameters:
+          market_regime: if provided, filters memories to only this regime
+            (e.g. "bull", "bear", "sideways"). Bull market memories retrieved
+            in a bear regime are actively harmful context — the setup worked
+            in a completely different market environment.
+            When None, retrieves across all regimes (acceptable when regime
+            is unknown or when you want cross-regime context explicitly).
+
+          min_similarity: minimum cosine similarity score to include in results.
+            ChromaDB with MiniLM returns top-N regardless of relevance — without
+            a floor, semantically unrelated memories (similarity < 0.3) are
+            injected into the orchestrator prompt as noise.
+            Default 0.35 — empirically safe for MiniLM cosine space:
+              < 0.2  → unrelated
+              0.2-0.35 → tangentially related (exclude)
+              0.35-0.6 → topically similar (include)
+              > 0.6  → highly similar setup (include)
+            Set to 0.0 to disable filtering (e.g. for debugging or when
+            collection is small and any context is better than none).
         """
         if self._collection.count() == 0:
             logger.debug("VectorStore is empty — no memories to retrieve")
             return []
 
-        # Build where clause — market filter is always applied
-        where_clause = {"market": market}
+        # ── Build where clause ────────────────────────────────────────────────
+        # market filter is always applied — cross-market contamination is a
+        # hard correctness issue, not an optional preference.
+        # market_regime filter is applied when provided — missing regime metadata
+        # (stored as "unknown") will not match a real regime filter, which is
+        # correct: don't use memories with unknown regime as regime-specific context.
+        filters = [{"market": {"$eq": market}}]
+
+        if market_regime:
+            filters.append({"market_regime": {"$eq": market_regime}})
+
         if outcome_filter:
-            where_clause = {
-                "$and": [
-                    {"market": {"$eq": market}},
-                    {"outcome": {"$eq": outcome_filter}}
-                ]
-            }
+            filters.append({"outcome": {"$eq": outcome_filter}})
+
+        if len(filters) == 1:
+            where_clause = filters[0]
+        else:
+            where_clause = {"$and": filters}
 
         try:
             # Clamp n_results to available documents
             available = self._collection.count()
-            actual_n = min(n_results, available)
-            if actual_n == 0:
+            # Fetch extra results to account for similarity filtering —
+            # if min_similarity > 0 we may discard some, so fetch more upfront
+            fetch_n = min(n_results * 3, available) if min_similarity > 0 else min(n_results, available)
+            if fetch_n == 0:
                 return []
 
             results = self._collection.query(
                 query_texts=[query],
-                n_results=actual_n,
+                n_results=fetch_n,
                 where=where_clause,
                 include=["documents", "metadatas", "distances"]
             )
@@ -109,16 +142,42 @@ class VectorStore:
             metadatas = results.get("metadatas", [[]])[0]
             distances = results.get("distances", [[]])[0]
 
+            filtered_out = 0
             for doc, meta, dist in zip(documents, metadatas, distances):
+                similarity = round(1 - dist, 4)
+
+                # Apply minimum similarity threshold
+                if similarity < min_similarity:
+                    filtered_out += 1
+                    logger.debug(
+                        "Memory filtered below threshold: similarity=%.4f "
+                        "min=%.2f ticker=%s regime=%s",
+                        similarity, min_similarity,
+                        meta.get("ticker", "?"), meta.get("market_regime", "?")
+                    )
+                    continue
+
                 memories.append({
                     "text": doc,
                     "metadata": meta,
-                    "similarity_score": round(1 - dist, 4)  # Convert distance to similarity
+                    "similarity_score": similarity
                 })
 
+                # Stop once we have enough results after filtering
+                if len(memories) >= n_results:
+                    break
+
+            if filtered_out > 0:
+                logger.info(
+                    "Similarity filter removed %d low-relevance memories "
+                    "(threshold=%.2f) for market=%s regime=%s",
+                    filtered_out, min_similarity, market,
+                    market_regime or "any"
+                )
+
             logger.info(
-                "Retrieved %d memories for market=%s query='%s...'",
-                len(memories), market, query[:50]
+                "Retrieved %d memories for market=%s regime=%s query='%s...'",
+                len(memories), market, market_regime or "any", query[:50]
             )
             return memories
 

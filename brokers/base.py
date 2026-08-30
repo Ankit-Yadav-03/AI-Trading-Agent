@@ -52,9 +52,22 @@ class BrokerInterface(ABC):
         qty: int,
         side: str,
         limit_price: float,
-        time_in_force: str = "day"
+        time_in_force: str = "day",
+        immediate: bool = False
     ) -> OrderResult:
-        """Place a limit order. side is 'buy' or 'sell'."""
+        """
+        Place a limit order.
+        side is 'buy' or 'sell'.
+
+        immediate=False (default): order is recorded as pending and filled
+          asynchronously via simulate_pending_fills() on the next monitor tick.
+          Used for entry orders — fill only when candle confirms price crossed limit.
+
+        immediate=True: order fills synchronously at limit_price ± slippage.
+          Used for exit/close orders — monitor_positions() already confirmed
+          the price crossed the level via LTP, so candle re-simulation is redundant.
+          Also used for compensation/reversal orders where instant execution is required.
+        """
         ...
 
     @abstractmethod

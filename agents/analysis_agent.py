@@ -42,11 +42,14 @@ def _safe_float(val) -> Optional[float]:
 
 
 def _parse_llm_json(text: str, agent_type: str) -> dict:
-    """Parse JSON from LLM output, stripping markdown fences if present."""
+    """
+    Parse JSON from LLM output, stripping markdown fences if present.
+    Raises json.JSONDecodeError on failure — callers must handle this
+    and retry or return a degraded signal. Never silently returns {}.
+    """
     text = text.strip()
     if text.startswith("```"):
         lines = text.split("\n")
-        # Remove first and last lines if they are fences
         if lines[0].startswith("```"):
             lines = lines[1:]
         if lines and lines[-1].strip() == "```":
@@ -55,8 +58,11 @@ def _parse_llm_json(text: str, agent_type: str) -> dict:
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        logger.error("JSON parse error for %s: %s\nRaw text: %s", agent_type, str(e), text[:500])
-        return {}
+        logger.error(
+            "JSON parse error for %s: %s\nRaw text (first 500 chars): %s",
+            agent_type, str(e), text[:500]
+        )
+        raise  # Caller handles retry — never silently return {}
 
 
 class AnalysisAgent(BaseAgent):
@@ -516,7 +522,37 @@ class AnalysisAgent(BaseAgent):
                 system=self._system_prompt,
                 task="technical_analysis"
             )
-            parsed = _parse_llm_json(text, "technical")
+            # ── JSON parse with one retry on failure ──────────────────────────
+            # A parse failure means the LLM returned malformed JSON — not a
+            # transport error. Retry once with the same prompt: often the model
+            # self-corrects on a second attempt.
+            # If retry also fails, return degraded signal with confidence=0.0
+            # so downstream gates treat it identically to a transport failure.
+            # Never silently return confidence=0.5 (indistinguishable from neutral).
+            try:
+                parsed = _parse_llm_json(text, "technical")
+            except json.JSONDecodeError:
+                logger.warning(
+                    "Technical JSON parse failed for %s — retrying LLM call once",
+                    ticker
+                )
+                try:
+                    text, tokens, tier = await self._router.complete(
+                        prompt=prompt,
+                        system=self._system_prompt,
+                        task="technical_analysis"
+                    )
+                    parsed = _parse_llm_json(text, "technical")
+                except (json.JSONDecodeError, Exception) as retry_err:
+                    logger.error(
+                        "Technical JSON parse failed on retry for %s: %s — "
+                        "returning degraded signal (confidence=0.0)",
+                        ticker, str(retry_err)
+                    )
+                    return self._default_signal(
+                        ticker,
+                        f"JSON parse failed after retry: {str(retry_err)}"
+                    )
             llm_summary = parsed.get("raw_data_summary", "")
             enriched_summary = (
                 f"current_price={price_val:.4f} ATR(14)={atr_val:.4f} | {llm_summary}"
@@ -608,7 +644,30 @@ class AnalysisAgent(BaseAgent):
                 system=self._system_prompt,
                 task="fundamental_analysis"
             )
-            parsed = _parse_llm_json(text, "fundamental")
+            try:
+                parsed = _parse_llm_json(text, "fundamental")
+            except json.JSONDecodeError:
+                logger.warning(
+                    "Fundamental JSON parse failed for %s — retrying LLM call once",
+                    ticker
+                )
+                try:
+                    text, tokens, tier = await self._router.complete(
+                        prompt=prompt,
+                        system=self._system_prompt,
+                        task="fundamental_analysis"
+                    )
+                    parsed = _parse_llm_json(text, "fundamental")
+                except (json.JSONDecodeError, Exception) as retry_err:
+                    logger.error(
+                        "Fundamental JSON parse failed on retry for %s: %s — "
+                        "returning degraded signal (confidence=0.0)",
+                        ticker, str(retry_err)
+                    )
+                    return self._default_signal(
+                        ticker,
+                        f"JSON parse failed after retry: {str(retry_err)}"
+                    )
             raw_summary = (
                 f"PE: {f.pe_ratio}, Sector: {f.sector}, "
                 f"MarketCap: {f.market_cap}, "
@@ -868,7 +927,30 @@ class AnalysisAgent(BaseAgent):
                 system=self._system_prompt,
                 task="macro_analysis"
             )
-            parsed = _parse_llm_json(text, "macro")
+            try:
+                parsed = _parse_llm_json(text, "macro")
+            except json.JSONDecodeError:
+                logger.warning(
+                    "Macro JSON parse failed for %s — retrying LLM call once",
+                    ticker
+                )
+                try:
+                    text, tokens, tier = await self._router.complete(
+                        prompt=prompt,
+                        system=self._system_prompt,
+                        task="macro_analysis"
+                    )
+                    parsed = _parse_llm_json(text, "macro")
+                except (json.JSONDecodeError, Exception) as retry_err:
+                    logger.error(
+                        "Macro JSON parse failed on retry for %s: %s — "
+                        "returning degraded signal (confidence=0.0)",
+                        ticker, str(retry_err)
+                    )
+                    return self._default_signal(
+                        ticker,
+                        f"JSON parse failed after retry: {str(retry_err)}"
+                    )
             fii_summary = (
                 f"FII={fii_dii.fii_net_crore:+.0f}cr DII={fii_dii.dii_net_crore:+.0f}cr"
                 if fii_dii and fii_dii.data_available else "FII/DII=unavailable"

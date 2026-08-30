@@ -56,7 +56,11 @@ def _load_prompt(filename: str) -> str:
 
 
 def _parse_llm_json(text: str) -> dict:
-    """Strip markdown fences and parse JSON."""
+    """
+    Strip markdown fences and parse JSON.
+    Raises json.JSONDecodeError on failure — caller must handle and retry.
+    Never silently returns {} (which would produce a silent no_trade with null reason).
+    """
     text = text.strip()
     if text.startswith("```"):
         lines = text.split("\n")
@@ -68,8 +72,11 @@ def _parse_llm_json(text: str) -> dict:
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        logger.error("Orchestrator JSON parse error: %s\nRaw: %s", str(e), text[:800])
-        return {}
+        logger.error(
+            "Orchestrator JSON parse error: %s\nRaw (first 800 chars): %s",
+            str(e), text[:800]
+        )
+        raise  # Caller retries — never silently return {}
 
 
 def _extract_atr(signals: list) -> float:
@@ -253,10 +260,18 @@ class OrchestratorAgent(BaseAgent):
             total_memories = 0
 
         if total_memories >= _MIN_MEMORIES_FOR_RAG:
+            # Pass market_regime to filter memories to same market environment.
+            # Bull-regime memories in a bear regime are actively harmful context.
+            # Use _regime_trend (bull/bear/sideways) which matches how regime
+            # is stored in memory metadata at review time.
+            # Fall back to None when regime is unknown — retrieves across all
+            # regimes rather than injecting wrong-regime context.
+            _rag_regime = _regime_trend if _regime_trend not in ("unknown", "") else None
             memories = self._vector_store.retrieve_similar(
                 query=query,
                 market=settings.MARKET,
-                n_results=_RAG_N_RESULTS
+                n_results=_RAG_N_RESULTS,
+                market_regime=_rag_regime
             )
             memory_texts = [
                 {
@@ -324,11 +339,56 @@ class OrchestratorAgent(BaseAgent):
             self._log_run_end(False, f"LLM failed: {str(e)}")
             return None
 
-        parsed = _parse_llm_json(text)
+        # ── JSON parse with one retry on failure ──────────────────────────────
+        # Parse failure means the LLM returned malformed JSON — not transport.
+        # Retry once with same prompt. On second failure, return None (no trade)
+        # with an explicit reason logged. This prevents silent no_trade with
+        # null no_trade_reason which breaks the cooldown null-reason fix (T0.5).
+        try:
+            parsed = _parse_llm_json(text)
+        except json.JSONDecodeError:
+            logger.warning(
+                "Orchestrator JSON parse failed for %s — retrying LLM call once",
+                ticker
+            )
+            try:
+                text, tokens, tier = await self._router.complete(
+                    prompt=prompt,
+                    system=self._system_prompt,
+                    task="orchestrator",
+                    has_open_positions=has_open_positions
+                )
+                parsed = _parse_llm_json(text)
+            except json.JSONDecodeError as retry_parse_err:
+                logger.error(
+                    "Orchestrator JSON parse failed on retry for %s: %s — "
+                    "returning no_trade with explicit reason",
+                    ticker, str(retry_parse_err)
+                )
+                # Populate _last_no_trade_parsed so no_trade_reason is not null
+                self._last_no_trade_parsed = {
+                    "no_trade_reason": f"json_parse_failure_after_retry: {str(retry_parse_err)}"
+                }
+                self._log_run_end(False, "JSON parse failed after retry")
+                return None
+            except Exception as retry_llm_err:
+                logger.error(
+                    "Orchestrator retry LLM call also failed for %s: %s",
+                    ticker, str(retry_llm_err)
+                )
+                self._last_no_trade_parsed = {
+                    "no_trade_reason": f"llm_retry_failed: {str(retry_llm_err)}"
+                }
+                self._log_run_end(False, "LLM retry failed")
+                return None
+
         if not parsed:
             logger.error(
                 "Orchestrator produced unparseable output for %s", ticker
             )
+            self._last_no_trade_parsed = {
+                "no_trade_reason": "json_parse_empty_result"
+            }
             self._log_run_end(False, "JSON parse failed")
             return None
 
