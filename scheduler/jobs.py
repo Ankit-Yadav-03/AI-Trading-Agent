@@ -163,13 +163,13 @@ def classify_market_regime(index_data: dict) -> dict:
 
         # Volatility regime
         if atr_pct > 1.5:
-            volatility = "high"
+            volatility = "high_volatility"
             vol_note = f"Elevated volatility (ATR={atr_pct:.2f}% of price). Widen stops, reduce position size."
         elif atr_pct < 0.6:
-            volatility = "low"
+            volatility = "low_volatility"
             vol_note = f"Low volatility (ATR={atr_pct:.2f}% of price). Breakouts may be false - wait for volume."
         else:
-            volatility = "normal"
+            volatility = "normal_volatility"
             vol_note = f"Normal volatility (ATR={atr_pct:.2f}% of price)."
 
         regime = {
@@ -288,7 +288,7 @@ def _get_regime_position_cap(regime_trend: str) -> int:
     'sideways' or unknown     → lower cap, reduce exposure in choppy market.
     """
     t = (regime_trend or "unknown").lower()
-    if "trend" in t or t in ("bullish", "bearish"):
+    if "trend" in t or t in ("bull_trend", "bear_trend"):
         return _MAX_POSITIONS_TRENDING
     elif t == "sideways":
         return _MAX_POSITIONS_SIDEWAYS

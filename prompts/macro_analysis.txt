@@ -4,7 +4,7 @@ WHAT YOU RECEIVE:
 - benchmark_ticker: the index being tracked (NIFTY50)
 - benchmark_1d_return_pct: today's index return
 - benchmark_5d_return_pct: 5-day index return
-- benchmark_trend: pre-computed trend label ("uptrend", "downtrend", "sideways")
+- benchmark_trend: pre-computed trend label ("bull_trend", "bear_trend", "sideways")
 - volatility_proxy_pct: ATR(14) as % of price — this is NOT VIX. Treat >1.5% as elevated volatility, <0.8% as low volatility
 - sector_performances: 1-day % change for each NSE sector index
 - ticker_sector: the sector this stock belongs to

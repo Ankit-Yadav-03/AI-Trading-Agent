@@ -207,7 +207,7 @@ async def run_dry_run():
     print("\n[ORCHESTRATOR] Calling LLM with bearish signals...")
 
     bearish_regime = {
-        "trend": "downtrend",
+        "trend": "bear_trend",
         "volatility": "normal",
         "bias": "bearish",
         "bias_note": (

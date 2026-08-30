@@ -21,7 +21,7 @@ class TradeMemory:
 
     # Setup description
     setup_description: str
-    market_regime: str          # e.g., "bull", "bear", "sideways", "high_volatility"
+    market_regime: str          # e.g., "bull_trend", "bear_trend", "sideways", "high_volatility"
     setup_type: str             # e.g., "breakout", "pullback", "reversal", "momentum"
     conviction_was: str         # "high", "medium", "low"
 

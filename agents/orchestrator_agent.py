@@ -266,7 +266,7 @@ class OrchestratorAgent(BaseAgent):
             # is stored in memory metadata at review time.
             # Fall back to None when regime is unknown — retrieves across all
             # regimes rather than injecting wrong-regime context.
-            _rag_regime = _regime_trend if _regime_trend not in ("unknown", "") else None
+            _rag_regime = _regime_trend if _regime_trend not in ("unknown", "") else "unknown"
             memories = self._vector_store.retrieve_similar(
                 query=query,
                 market=settings.MARKET,

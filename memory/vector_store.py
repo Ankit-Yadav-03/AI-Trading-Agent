@@ -80,7 +80,7 @@ class VectorStore:
 
         Parameters:
           market_regime: if provided, filters memories to only this regime
-            (e.g. "bull", "bear", "sideways"). Bull market memories retrieved
+            (e.g. "bull_trend", "bear_trend", "sideways"). Bull market memories retrieved
             in a bear regime are actively harmful context — the setup worked
             in a completely different market environment.
             When None, retrieves across all regimes (acceptable when regime

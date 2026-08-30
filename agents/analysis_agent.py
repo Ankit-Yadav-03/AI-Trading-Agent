@@ -860,9 +860,9 @@ class AnalysisAgent(BaseAgent):
         b1d = index_data.get("pct_change_1d", 0) or 0
         b5d = index_data.get("pct_change_5d", 0) or 0
         if b5d > 1.5 and b1d > 0:
-            benchmark_trend = "uptrend"
+            benchmark_trend = "bull_trend"
         elif b5d < -1.5 and b1d < 0:
-            benchmark_trend = "downtrend"
+            benchmark_trend = "bear_trend"
         elif abs(b5d) <= 1.5:
             benchmark_trend = "sideways"
 

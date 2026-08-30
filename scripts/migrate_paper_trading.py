@@ -30,7 +30,7 @@ load_dotenv()
 
 async def main():
     from models.database import engine, init_db, AsyncSessionLocal
-    from models.paper_trading import PaperAccount, PaperPosition, PaperOrder, Base
+    from models.paper_trading import PaperAccount, PaperPosition, PaperOrder, PendingEntry, Base
     from sqlalchemy import inspect, text
     import uuid
     from datetime import datetime, UTC
