@@ -893,6 +893,23 @@ async def run_analysis_cycle(
 
         has_open_positions = open_positions_count > 0
 
+        # ── Cycle-local portfolio ledger ──────────────────────────────────────
+        # Portfolio state is fetched once at cycle start. With async fills,
+        # broker.get_portfolio_state() won't reflect pending entries placed
+        # this cycle. Instead, maintain a cycle-local ledger that tracks
+        # intra-cycle cash commitments and position count changes.
+        #
+        # These shadow variables are passed to risk_agent.run() for every
+        # thesis in this cycle — each approved thesis decrements cycle_cash
+        # and increments cycle_positions so subsequent theses are sized
+        # against the remaining capital, not the original full balance.
+        #
+        # Conservative approximation: reserves entry_price_target × shares
+        # even though async fill may differ slightly. Over-estimating cash
+        # commitment is safer than under-estimating.
+        _cycle_available_cash    = available_cash
+        _cycle_open_positions    = open_positions_count
+
         # ── Market regime classification ──────────────────────────────────────
         market_regime = {"trend": "unknown", "bias": "neutral", "bias_note": "Not yet classified"}
         try:
@@ -1085,7 +1102,19 @@ async def run_analysis_cycle(
                     tracker.skipped_position(ticker)
                     continue
 
-                # ── Earnings proximity check (trading-day aware) ──────────────
+                # ── Per-ticker cycle cap recheck ──────────────────────────────
+                # The regime cap was checked before the loop, but intra-cycle
+                # approvals may have pushed _cycle_open_positions to the cap.
+                # Recheck here so we don't analyse tickers when the cycle has
+                # already filled the regime position limit.
+                if _cycle_open_positions >= _regime_cap:
+                    logger.info(
+                        "Cycle position cap reached: %d/%d positions "
+                        "(%s regime) — skipping %s and remaining tickers",
+                        _cycle_open_positions, _regime_cap, _regime_trend, ticker
+                    )
+                    tracker.no_trade(ticker, "cycle_position_cap_reached")
+                    continue
                 _earnings_days = await get_days_to_earnings(ticker)
                 _trading_days_to_earnings = None
 
@@ -1322,8 +1351,8 @@ async def run_analysis_cycle(
                     ticker=ticker,
                     signals=signals,
                     portfolio_value=portfolio_value,
-                    open_positions_count=open_positions_count,
-                    has_open_positions=has_open_positions,
+                    open_positions_count=_cycle_open_positions,
+                    has_open_positions=_cycle_open_positions > 0,
                     market_regime=market_regime
                 )
 
@@ -1560,8 +1589,8 @@ async def run_analysis_cycle(
                     approved, thesis, evaluation = await risk_agent.run(
                         thesis=thesis,
                         portfolio_value=portfolio_value,
-                        available_cash=available_cash,
-                        open_positions_count=open_positions_count,
+                        available_cash=_cycle_available_cash,
+                        open_positions_count=_cycle_open_positions,
                         sector_exposure_pct=sector_exposure_pct,
                         ticker_sector=ticker_sector or "Unknown",
                         session=session
@@ -1581,16 +1610,16 @@ async def run_analysis_cycle(
                     # Only fires when cash is genuinely constrained.
                     _rotation_attempted = False
                     if (
-                        available_cash < _MIN_POSITION_VALUE
+                        _cycle_available_cash < _MIN_POSITION_VALUE
                         and execution_agent is not None
-                        and open_positions_count > 0
+                        and _cycle_open_positions > 0
                     ):
                         _rotation_attempted = await _attempt_capital_rotation(
                             ticker=ticker,
                             thesis=thesis,
                             aligned_signals=aligned,
                             portfolio_value=portfolio_value,
-                            available_cash=available_cash,
+                            available_cash=_cycle_available_cash,
                             session_factory=session_factory,
                             execution_agent=execution_agent,
                             ws_manager=ws_manager,
@@ -1673,6 +1702,30 @@ async def run_analysis_cycle(
                                     trade.shares, trade.entry_price,
                                     thesis.stop_loss, thesis.take_profit
                                 )
+
+                                # ── Update cycle-local portfolio ledger ───────
+                                # Decrement available cash by reserved amount so
+                                # subsequent theses in this cycle are sized against
+                                # remaining capital, not the original full balance.
+                                # Use entry_price_target × shares as conservative
+                                # reservation (async fill may differ slightly).
+                                _cash_reserved = round(
+                                    thesis.entry_price_target * thesis.position_size_shares, 2
+                                )
+                                _cycle_available_cash = max(
+                                    0.0,
+                                    _cycle_available_cash - _cash_reserved
+                                )
+                                _cycle_open_positions += 1
+                                logger.info(
+                                    "Cycle ledger updated after %s approval: "
+                                    "cash_reserved=₹%.2f cycle_cash_remaining=₹%.2f "
+                                    "cycle_positions=%d/%d",
+                                    thesis.ticker, _cash_reserved,
+                                    _cycle_available_cash,
+                                    _cycle_open_positions, _regime_cap
+                                )
+
                                 if ws_manager:
                                     await ws_manager.broadcast({
                                         "type": "auto_approved_trade",
