@@ -423,15 +423,17 @@ async def _is_ticker_cooled_down(ticker: str, market_data, session_factory) -> b
             )
             cache = cache_result.scalar_one_or_none()
 
-        # No cache entry — signals were never successfully generated today
-        # Nothing to compare against — block, cooldown stands
+        # No cache entry for today — we have no price baseline to compare against.
+        # Signals may have changed since the last no-trade decision.
+        # Fail open: allow the ticker through so agents can re-evaluate.
         if cache is None or cache.last_updated_date != today_ist():
             logger.info(
-                "Skipping %s - %d no-trade entries today, "
-                "signal conditions unlikely to have changed",
+                "Cooldown override: %s — no valid signal cache for today, "
+                "allowing through despite %d no-trade entries "
+                "(cannot verify price movement without baseline)",
                 ticker, count
             )
-            return True
+            return False
 
         # Cache exists for today — get current LTP and check price movement
         current_price = await market_data.get_ltp(ticker)
@@ -1088,7 +1090,8 @@ async def run_analysis_cycle(
 
                 # ── Skip if ticker has exhausted signal-based retries today ──
                 if await _is_ticker_cooled_down(ticker, data_ingestion_agent._market_data, session_factory):
-                    tracker.skipped_thesis_exists(ticker)  
+                    tracker.skipped_thesis_exists(ticker)   # cooldown = no new info, treat as thesis-exists skip
+                    logger.info("Cooldown skip: %s", ticker)
                     continue
 
                 # ── Skip tickers with existing open positions ─────────────────
@@ -1306,45 +1309,64 @@ async def run_analysis_cycle(
 
                 signals = [technical_signal, fundamental_signal, macro_signal]
 
-                # ── Orchestrator Gemini skip: cache hit + valid no-trade exists ──────
-                # If signals are unchanged (cache hit) AND orchestrator already said
-                # no-trade today for this ticker, skip the orchestrator call entirely.
-                # The outcome will be identical — same signals, same decision.
-                # This preserves Gemini RPD for reversal_review and new setups.
-                if _cache_valid:
-                    _skip_orch = False
-                    try:
-                        async with session_factory() as _orch_check_session:
-                            _today_start_orch = datetime.combine(today_ist(), time.min)
-                            _nt_result = await _orch_check_session.execute(
-                                select(NoTradeLog).where(
-                                    NoTradeLog.ticker == ticker,
-                                    NoTradeLog.created_at >= _today_start_orch,  # datetime, not date
-                                    NoTradeLog.no_trade_reason.isnot(None),
-                                    ~NoTradeLog.no_trade_reason.like("RISK_BLOCKED%"),
-                                    ~NoTradeLog.no_trade_reason.like("INSUFFICIENT_ALIGNED%"),
-                                    ~NoTradeLog.no_trade_reason.like("SHORT_SUPPRESSED%"),
-                                ).order_by(NoTradeLog.created_at.desc()).limit(1)
-                            )
-                            _last_nt = _nt_result.scalar_one_or_none()
-                            if _last_nt:
-                                _skip_orch = True
-                                logger.info(
-                                    "Orchestrator skip: %s — cache hit + signal-based no-trade at %s "
-                                    "(%s), signals unchanged. Saving Gemini call.",
-                                    ticker, _last_nt.created_at.strftime("%H:%M"), _last_nt.no_trade_reason
-                                )
-
-                    except Exception as _orch_skip_err:
-                        logger.warning(
-                            "Orchestrator skip check failed for %s: %s — proceeding normally",
-                            ticker, _orch_skip_err
+                # ── Orchestrator Gemini skip ──────────────────────────────────────────
+                # Two conditions independently justify skipping the orchestrator:
+                #
+                # Condition A (cache hit): signals are unchanged since last generation.
+                #   If the orchestrator already said no-trade on these exact signals,
+                #   calling it again will produce the same answer. Skip.
+                #
+                # Condition B (cache miss, same cycle): signals were just regenerated
+                #   this cycle (cache was stale) BUT a no-trade already exists from
+                #   EARLIER in this same cycle for this ticker. This means a prior
+                #   cycle pass already evaluated fresh signals and decided no-trade.
+                #   Skip — same fresh signals, same orchestrator, same outcome.
+                #
+                # Both conditions require the no-trade reason to be signal-based
+                # (not RISK_BLOCKED / INSUFFICIENT_ALIGNED / SHORT_SUPPRESSED —
+                # those are post-orchestrator gates, not orchestrator decisions).
+                #
+                # This is the primary Gemini RPD conservation mechanism.
+                # Without it, 16 tickers × 1 call = 16 Gemini calls on every
+                # cache-cold cycle, exhausting the 19 RPD budget before cycle ends.
+                _skip_orch = False
+                try:
+                    async with session_factory() as _orch_check_session:
+                        _today_start_orch = datetime.combine(today_ist(), time.min)
+                        _nt_result = await _orch_check_session.execute(
+                            select(NoTradeLog).where(
+                                NoTradeLog.ticker == ticker,
+                                NoTradeLog.created_at >= _today_start_orch,
+                                NoTradeLog.no_trade_reason.isnot(None),
+                                ~NoTradeLog.no_trade_reason.like("RISK_BLOCKED%"),
+                                ~NoTradeLog.no_trade_reason.like("INSUFFICIENT_ALIGNED%"),
+                                ~NoTradeLog.no_trade_reason.like("SHORT_SUPPRESSED%"),
+                            ).order_by(NoTradeLog.created_at.desc()).limit(1)
                         )
-                        _skip_orch = False
+                        _last_nt = _nt_result.scalar_one_or_none()
+                        if _last_nt:
+                            if _cache_valid:
+                                _skip_reason = "cache hit + signal-based no-trade"
+                            else:
+                                _skip_reason = "cache miss but no-trade already logged this cycle on fresh signals"
+                            _skip_orch = True
+                            logger.info(
+                                "Orchestrator skip: %s — %s at %s (%s). Saving Gemini call.",
+                                ticker, _skip_reason,
+                                _last_nt.created_at.strftime("%H:%M"),
+                                _last_nt.no_trade_reason[:80] if _last_nt.no_trade_reason else "?"
+                            )
 
-                    if _skip_orch:
-                        tracker.no_trade(ticker)
-                        continue
+                except Exception as _orch_skip_err:
+                    logger.warning(
+                        "Orchestrator skip check failed for %s: %s — proceeding normally",
+                        ticker, _orch_skip_err
+                    )
+                    _skip_orch = False
+
+                if _skip_orch:
+                    tracker.no_trade(ticker)
+                    continue
 
                 # Orchestrate
                 thesis = await orchestrator_agent.run(
@@ -1421,6 +1443,27 @@ async def run_analysis_cycle(
                     # 1 aligned signal = one agent's opinion, not an edge.
                     # This fires after conviction check so conviction downgrades
                     # are already applied - low conviction + 1 aligned = skip.
+                    #
+                    # NOTE: aligned counts only signals with direction_bias
+                    # strictly equal to _thesis_bias ("bullish"/"bearish").
+                    # "neutral" signals are neither aligned nor opposing — they
+                    # are excluded from both counts. A valid 2-signal setup
+                    # (e.g. tech=bearish + macro=bearish + fund=neutral) will
+                    # have aligned=2 and pass correctly.
+                    # If this gate fires unexpectedly, the log below shows the
+                    # exact direction_bias values from each agent to diagnose
+                    # whether agents are returning "neutral" instead of a
+                    # directional bias that the orchestrator relied on.
+                    logger.info(
+                        "Signal alignment: %s thesis=%s | "
+                        "tech=%s(%.2f) fund=%s(%.2f) macro=%s(%.2f) | "
+                        "aligned=%d opposing=%d active=%d conviction=%s",
+                        ticker, _thesis_bias,
+                        technical_signal.direction_bias, technical_signal.confidence,
+                        fundamental_signal.direction_bias, fundamental_signal.confidence,
+                        macro_signal.direction_bias, macro_signal.confidence,
+                        aligned, opposing, active_signals, thesis.conviction,
+                    )
                     if aligned < 2:
                         logger.info(
                             "Skipping %s - only %d/3 signals aligned with %s "
