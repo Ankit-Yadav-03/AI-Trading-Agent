@@ -695,37 +695,49 @@ class UpstoxData(MarketDataInterface):
 
                 data = response.json().get("data", {})
 
-                # Response key uses colon separator, not pipe — e.g. "NSE_EQ:INE..."
-                response_key = instrument_key.replace("|", ":")
-                quote = data.get(response_key)
+                # Upstox response uses colon separator in keys (NSE_EQ:ISIN)
+                # while our instrument_key uses pipe (NSE_EQ|ISIN).
+                # Normalize ONCE: try colon form first (standard response format),
+                # then pipe form (in case Upstox normalises it server-side).
+                # Only reject if the ISIN portion doesn't match our request.
+                response_key_colon = instrument_key.replace("|", ":")
+                response_key_pipe  = instrument_key  # original pipe form
 
-                # Explicit key mismatch detection — do NOT silently fall back to
-                # next(iter(data.values())), which picks an arbitrary key if Upstox
-                # changes the response format, potentially returning a different stock's price.
+                quote = data.get(response_key_colon) or data.get(response_key_pipe)
+
                 if quote is None:
                     available_keys = list(data.keys())
-                    if len(available_keys) == 1:
-                        # Only one key in response — safe to use if it looks right
-                        actual_key = available_keys[0]
-                        if actual_key.replace(":", "|") == instrument_key:
-                            quote = data[actual_key]
-                        else:
-                            logger.warning(
-                                "LTP key mismatch for %s: expected '%s' got '%s' — "
-                                "refusing to use mismatched key to prevent wrong-stock price",
-                                instrument_key, response_key, actual_key
-                            )
-                            return None
-                    elif len(available_keys) == 0:
+                    if not available_keys:
                         logger.warning(
                             "LTP response empty data dict for %s", instrument_key
                         )
                         return None
+
+                    # Last-resort: if exactly one key returned and its ISIN suffix
+                    # matches ours (regardless of separator), use it safely.
+                    if len(available_keys) == 1:
+                        actual_key = available_keys[0]
+                        # Normalise both to pipe form for comparison
+                        if actual_key.replace(":", "|") == instrument_key:
+                            quote = data[actual_key]
+                            logger.debug(
+                                "LTP key recovered via normalisation: "
+                                "expected '%s' got '%s' for %s",
+                                response_key_colon, actual_key, instrument_key
+                            )
+                        else:
+                            logger.warning(
+                                "LTP key mismatch for %s: expected '%s' got '%s' — "
+                                "ISIN mismatch, refusing to prevent wrong-stock price",
+                                instrument_key, response_key_colon, actual_key
+                            )
+                            return None
                     else:
+                        # Multiple keys, none matching — ambiguous response
                         logger.warning(
                             "LTP expected key '%s' not in response for %s. "
                             "Available keys: %s — returning None to prevent ambiguity",
-                            response_key, instrument_key, available_keys
+                            response_key_colon, instrument_key, available_keys[:5]
                         )
                         return None
 

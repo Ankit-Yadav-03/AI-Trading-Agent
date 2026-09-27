@@ -77,19 +77,37 @@ class QuotaManager:
             logger.error("Quota check error for tier=%s: %s", tier, str(e))
             return False
 
-    async def record_use(self, tier: str, tokens_used: int):
-        """Record a successful API call and its token usage."""
+    async def record_use(self, tier: str, tokens_used: int, count_call: bool = True):
+        """
+        Record a successful API call and its token usage.
+
+        Args:
+            tier:        LLM tier name ("gemini", "ollama", etc.)
+            tokens_used: Token count from the response.
+            count_call:  Whether to increment call_count. Set to False when
+                         try_use() was already called for this invocation —
+                         try_use() pre-increments atomically, so calling
+                         record_use() with count_call=True would double-count.
+                         Default True preserves backward compatibility for
+                         callers that use record_use() without try_use().
+
+        IMPORTANT: The router must use either try_use()+record_use(count_call=False)
+        OR record_use(count_call=True) alone — never both with count_call=True.
+        Mixing them burns 2 quota units per call and is the source of the
+        19/19 exhaustion observed when only 16 tickers were processed.
+        """
         today = self._today_str()
         try:
             async with self._session_factory() as session:
                 record = await self._get_or_create_record(session, tier, today)
                 record.tokens_used += tokens_used
-                record.call_count += 1
+                if count_call:
+                    record.call_count += 1
                 record.last_updated = now_ist_naive()
                 await session.commit()
                 logger.debug(
-                    "Quota recorded: tier=%s call_count=%d total_tokens=%d",
-                    tier, record.call_count, record.tokens_used
+                    "Quota recorded: tier=%s call_count=%d total_tokens=%d count_call=%s",
+                    tier, record.call_count, record.tokens_used, count_call
                 )
         except Exception as e:
             logger.error("Quota record error for tier=%s: %s", tier, str(e))

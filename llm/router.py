@@ -29,11 +29,11 @@ from llm.quota_manager import QuotaManager
 
 logger = logging.getLogger(__name__)
 
-# Gemini free tier hard limit. We budget conservatively:
-# 16 tickers × ~1 orchestrator call/day = up to 16 calls.
-# Reversal reviews: up to 4 calls/day (rate-limited per position).
-# Total budget: leave 2 calls as buffer → cap at 19.
-_GEMINI_RPD_BUDGET = 19
+# Gemini RPD budget is read from settings.GEMINI_DAILY_QUOTA — single source of truth.
+# Do NOT hardcode a separate budget here. The quota_manager uses the same setting.
+# Historical note: a hardcoded _GEMINI_RPD_BUDGET=19 here diverged from settings
+# silently — whichever was smaller fired first, making the effective limit
+# unpredictable. Removed in favour of settings-driven limit throughout.
 
 
 class TaskType(str, Enum):
@@ -117,7 +117,11 @@ class LLMRouter:
 
         Pre-call checks (in order):
           1. Gemini client available (API key configured, SDK installed)
-          2. RPD budget not exhausted (checked via quota_manager)
+          2. RPD budget not exhausted — checked atomically via quota_manager.try_use()
+             which checks-and-increments in a single transaction. This prevents
+             concurrent cycles (T1.7 not yet fixed) from both passing the check
+             and both burning quota. try_use() also means record_use() must be
+             called with count_call=False to avoid double-counting.
 
         On any failure — 429, network error, parse error, quota exceeded —
         falls back to Ollama immediately. Never raises to caller.
@@ -133,14 +137,20 @@ class LLMRouter:
             )
             return await self._route_local(prompt, system, task)
 
-        # RPD budget guard — check today's Gemini call count
+        # Atomic quota check-and-increment.
+        # try_use() returns False if quota exhausted — we fall back immediately.
+        # If True, the call_count is already incremented — record_use() below
+        # must use count_call=False to record only tokens, not increment again.
         if self._quota:
-            gemini_calls_today = await self._quota.get_call_count("gemini")
-            if gemini_calls_today >= _GEMINI_RPD_BUDGET:
+            quota_granted = await self._quota.try_use("gemini")
+            if not quota_granted:
+                gemini_calls_today = await self._quota.get_call_count("gemini")
+                gemini_limit = await self._quota.get_status()
+                gemini_limit_val = gemini_limit.get("gemini", {}).get("calls_limit", "?")
                 logger.warning(
-                    "Gemini RPD budget exhausted (%d/%d calls today) "
+                    "Gemini RPD budget exhausted (%d/%s calls today) "
                     "for task=%s — falling back to Ollama",
-                    gemini_calls_today, _GEMINI_RPD_BUDGET, task
+                    gemini_calls_today, gemini_limit_val, task
                 )
                 return await self._route_local(prompt, system, task)
 
@@ -149,7 +159,9 @@ class LLMRouter:
                 prompt, system, task_type=task
             )
             if self._quota:
-                await self._quota.record_use("gemini", tokens)
+                # count_call=False: try_use() already incremented call_count above.
+                # record_use() here only records token usage.
+                await self._quota.record_use("gemini", tokens, count_call=False)
             logger.info(
                 "LLM routed: task=%s tier=gemini tokens=%d",
                 task, tokens
@@ -157,6 +169,10 @@ class LLMRouter:
             return text, tokens, "gemini"
 
         except Exception as e:
+            # Gemini call failed AFTER quota was already decremented by try_use().
+            # We do NOT restore the quota unit — the RPD slot is consumed by the
+            # attempt regardless of whether we got a valid response. This is
+            # consistent with how Gemini's API counts rate limits.
             err_str = str(e).lower()
             if "429" in err_str or "quota" in err_str or "exhausted" in err_str:
                 logger.warning(

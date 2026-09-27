@@ -248,6 +248,12 @@ class OrchestratorAgent(BaseAgent):
                 "summary": s.raw_data_summary
             })
 
+        # Build regime context block — injected before signals so orchestrator
+        # has market-wide context before evaluating individual ticker signals.
+        # MUST be extracted BEFORE the RAG block which references _regime_trend.
+        _regime = market_regime or {}
+        _regime_trend = _regime.get("trend", "unknown")
+
         # RAG retrieval — gated by minimum memory count
         # Below threshold, retrieval is statistically meaningless and injects noise
         query = (
@@ -266,7 +272,7 @@ class OrchestratorAgent(BaseAgent):
             # is stored in memory metadata at review time.
             # Fall back to None when regime is unknown — retrieves across all
             # regimes rather than injecting wrong-regime context.
-            _rag_regime = _regime_trend if _regime_trend not in ("unknown", "") else "unknown"
+            _rag_regime = _regime_trend if _regime_trend not in ("unknown", "") else None
             memories = self._vector_store.retrieve_similar(
                 query=query,
                 market=settings.MARKET,
@@ -289,11 +295,6 @@ class OrchestratorAgent(BaseAgent):
                 "Decision based on current signals only.",
                 total_memories, _MIN_MEMORIES_FOR_RAG
             )
-
-        # Build regime context block — injected before signals so orchestrator
-        # has market-wide context before evaluating individual ticker signals
-        _regime = market_regime or {}
-        _regime_trend = _regime.get("trend", "unknown")
         _regime_volatility = _regime.get("volatility", "unknown")
         _regime_bias = _regime.get("bias", "neutral")
         _regime_bias_note = _regime.get("bias_note", "No regime data available.")
@@ -352,11 +353,19 @@ class OrchestratorAgent(BaseAgent):
                 ticker
             )
             try:
+                # Retry uses same router — quota is checked inside router.complete().
+                # If Gemini is exhausted, router will fall back to next tier (Ollama).
+                # This is acceptable — a malformed-JSON retry on Ollama is better
+                # than burning the last Gemini slot or crashing the orchestrator.
                 text, tokens, tier = await self._router.complete(
                     prompt=prompt,
                     system=self._system_prompt,
                     task="orchestrator",
                     has_open_positions=has_open_positions
+                )
+                logger.info(
+                    "Orchestrator retry LLM: ticker=%s tier=%s tokens=%d",
+                    ticker, tier, tokens
                 )
                 parsed = _parse_llm_json(text)
             except json.JSONDecodeError as retry_parse_err:
