@@ -32,6 +32,13 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 ollama_lock = asyncio.Lock()
 
+# Prevents concurrent analysis cycles from the scheduler AND manual API triggers.
+# AsyncIO locks are single-threaded — only one coroutine holds this at a time.
+# If a cycle is running and a second fire arrives (scheduled or manual),
+# it skips rather than queuing — two concurrent cycles sharing Gemini quota
+# and DB writes is worse than a missed cycle.
+analysis_cycle_lock = asyncio.Lock()
+
 # These are assigned in the lifespan context
 broker = None
 market_data = None
@@ -150,20 +157,43 @@ def _build_scheduler():
 
     # Analysis cycle — every N minutes during market hours
     async def _analysis_cycle_job():
-        await run_analysis_cycle(
-            data_ingestion_agent=data_ingestion_agent,
-            technical_agent=technical_agent,
-            fundamental_agent=fundamental_agent,
-            macro_agent=macro_agent,
-            orchestrator_agent=orchestrator_agent,
-            risk_agent=risk_agent,
-            broker=broker,
-            calendar=calendar_impl,
-            session_factory=AsyncSessionLocal,
-            ws_manager=ws_manager,
-            execution_agent=execution_agent,
-            auto_approve_high_conviction=settings.AUTO_APPROVE_HIGH_CONVICTION,
-        )
+        """
+        Guarded analysis cycle wrapper.
+
+        Uses analysis_cycle_lock to prevent concurrent execution from two sources:
+          1. Scheduler fires a new interval while a prior cycle is still running
+          2. A manual trigger (via /api/watchlist/trigger or dashboard button)
+             fires while the scheduler cycle is mid-run
+
+        Both paths call this same function, so the lock covers both.
+        If the lock is held, the new fire SKIPS immediately (does not queue).
+        Queuing would be worse: a backlog of cycles would exhaust Gemini quota
+        and hammer the DB the moment the first cycle finishes.
+        """
+        if analysis_cycle_lock.locked():
+            logger.warning(
+                "Analysis cycle triggered but prior cycle still running — "
+                "skipping this fire to prevent concurrent execution. "
+                "If this repeats, ANALYSIS_CYCLE_MINUTES is too short "
+                "for the current watchlist size."
+            )
+            return
+
+        async with analysis_cycle_lock:
+            await run_analysis_cycle(
+                data_ingestion_agent=data_ingestion_agent,
+                technical_agent=technical_agent,
+                fundamental_agent=fundamental_agent,
+                macro_agent=macro_agent,
+                orchestrator_agent=orchestrator_agent,
+                risk_agent=risk_agent,
+                broker=broker,
+                calendar=calendar_impl,
+                session_factory=AsyncSessionLocal,
+                ws_manager=ws_manager,
+                execution_agent=execution_agent,
+                auto_approve_high_conviction=settings.AUTO_APPROVE_HIGH_CONVICTION,
+            )
 
     async def _position_monitor_job():
         await run_position_monitor(
@@ -188,12 +218,22 @@ def _build_scheduler():
         )
 
     # Analysis cycle: every ANALYSIS_CYCLE_MINUTES minutes
+    # coalesce=True: if multiple fires were missed (e.g. system was down),
+    #   run only ONE catch-up cycle, not all missed ones back-to-back.
+    # max_instances=1: APScheduler-level guard — scheduler will not queue
+    #   a second instance even if the first is still running.
+    # The analysis_cycle_lock in _analysis_cycle_job is the application-level
+    #   guard that also covers manual triggers from the API/dashboard.
+    # misfire_grace_time=60: if the scheduler fires up to 60s late (e.g. event
+    #   loop was busy), still run it. Beyond 60s stale = skip entirely.
     scheduler.add_job(
         _analysis_cycle_job,
         trigger=IntervalTrigger(minutes=settings.ANALYSIS_CYCLE_MINUTES),
         id="analysis_cycle",
         name="Full analysis cycle",
-        misfire_grace_time=120
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=60,
     )
 
     # Position monitor: every 5 minutes
