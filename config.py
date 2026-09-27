@@ -61,7 +61,7 @@ class Settings(BaseSettings):
 
     # Quota limits
     NVIDIA_DAILY_QUOTA: int = 50
-    GEMINI_DAILY_QUOTA: int = 100
+    GEMINI_DAILY_QUOTA: int = 19
     AZURE_DAILY_QUOTA: int = 20
 
     # Logging
