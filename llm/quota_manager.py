@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 _TIER_QUOTAS = {
     "nvidia": settings.NVIDIA_DAILY_QUOTA,
     "gemini": settings.GEMINI_DAILY_QUOTA,
-    "azure": settings.AZURE_DAILY_QUOTA,
+    "gemma":  settings.GEMMA_DAILY_QUOTA,   # Gemma 4 31B — 14,400 RPD free tier
+    "azure":  settings.AZURE_DAILY_QUOTA,
     "ollama": 9999999,  # Local — no quota limit
 }
 

@@ -19,7 +19,7 @@ import time
 
 logger = logging.getLogger(__name__)
 
-_GEMINI_MODEL = "Gemini 3.8 Flash"
+_GEMINI_MODEL = "gemini-3.8-flash"
 
 
 class GeminiClient:
