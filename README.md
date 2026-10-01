@@ -52,7 +52,7 @@ ReviewAgent → ChromaDB memory store
 **LLM tier routing (verified):**
 - Tier 1 (Ollama): technical, fundamental, macro analysis, trade review
 - Tier 2a (NVIDIA NIM DeepSeek-R1): orchestrator synthesis
-- Tier 2b (Gemini Flash 2.5): Tier 2a overflow
+- Tier 2b (Gemini 3.8 Flash): Tier 2a overflow
 - Tier 3 (Azure GPT-4o): escalation only — logged with reason on every call
 
 ---
@@ -253,7 +253,7 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 |---|---|---|---|
 | 1 | Ollama (local) | Unlimited | All analysis, review |
 | 2a | NVIDIA NIM DeepSeek-R1 | 50 calls | Orchestrator synthesis |
-| 2b | Gemini Flash 2.5 | 100 calls | Tier 2a overflow |
+| 2b | Gemini 3.8 Flash | 100 calls | Tier 2a overflow |
 | 3 | Azure GPT-4o | 20 calls | Escalation only |
 
 Quota usage is visible on the Dashboard. Resets daily at 00:01 IST.

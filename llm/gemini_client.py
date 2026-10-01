@@ -1,5 +1,5 @@
 """
-llm/gemini_client.py — Async client for Google Gemini Flash 2.5 (Tier 2b).
+llm/gemini_client.py — Async client for Google Gemini 3.8 Flash (Tier 2b).
 
 Uses official google-genai SDK (pip install google-genai).
 The old google-generativeai package is deprecated — do NOT use it.
@@ -19,12 +19,12 @@ import time
 
 logger = logging.getLogger(__name__)
 
-_GEMINI_MODEL = "gemini-2.5-flash"
+_GEMINI_MODEL = "Gemini 3.8 Flash"
 
 
 class GeminiClient:
     """
-    Async client for Google Gemini Flash 2.5 using the google-genai SDK.
+    Async client for Google Gemini 3.8 Flash using the google-genai SDK.
     """
 
     def __init__(self, api_key: str):
@@ -83,7 +83,7 @@ class GeminiClient:
         task_type: str = "unknown"
     ) -> tuple:
         """
-        Send a completion request to Gemini Flash 2.5.
+        Send a completion request to Gemini 3.8 Flash.
         Returns (response_text, tokens_used).
         """
         if not self._available or self._client is None:
