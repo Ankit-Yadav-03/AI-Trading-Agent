@@ -1270,10 +1270,23 @@ async def run_analysis_cycle(
                         _cache_valid = False
 
                 if not _cache_valid:
-                    # Three analysis agents SEQUENTIALLY
-                    technical_signal   = await technical_agent.run(ticker, ingestion)
-                    fundamental_signal = await fundamental_agent.run(ticker, ingestion)
-                    macro_signal       = await macro_agent.run(ticker, ingestion)
+                    # Three analysis agents in PARALLEL via asyncio.gather().
+                    # technical / fundamental / macro are fully independent —
+                    # no shared state, no ordering dependency between them.
+                    # Each routes to GeminiLite (API, no GPU contention) so
+                    # parallel calls are safe. Max concurrent calls = 3 (one
+                    # ticker at a time — ticker loop is still sequential), well
+                    # within GeminiLite's 15 RPM limit.
+                    # Per-ticker time: ~3-5s vs ~90s sequential on Ollama.
+                    (
+                        technical_signal,
+                        fundamental_signal,
+                        macro_signal,
+                    ) = await asyncio.gather(
+                        technical_agent.run(ticker, ingestion),
+                        fundamental_agent.run(ticker, ingestion),
+                        macro_agent.run(ticker, ingestion),
+                    )
 
                     signals = [technical_signal, fundamental_signal, macro_signal]
 

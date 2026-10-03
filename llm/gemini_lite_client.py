@@ -71,6 +71,9 @@ class GeminiLiteClient:
             model=_GEMINI_LITE_MODEL,
             contents=full_contents,
             config=types.GenerateContentConfig(
+                thinking_config=types.ThinkingConfig(
+                    thinking_level="medium"
+                ),
                 temperature=0.1,
                 max_output_tokens=2048,
             )
