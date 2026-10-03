@@ -2,10 +2,10 @@
 llm/router.py — LLM Router.
 
 Routing:
-  technical_analysis   → Gemma 4 31B (primary) → Ollama (fallback)
-  fundamental_analysis → Gemma 4 31B (primary) → Ollama (fallback)
-  macro_analysis       → Gemma 4 31B (primary) → Ollama (fallback)
-  review               → Gemma 4 31B (primary) → Ollama (fallback)
+  technical_analysis   → Gemini 3.5 Flash Lite (primary) → Ollama (fallback)
+  fundamental_analysis → Gemini 3.5 Flash Lite (primary) → Ollama (fallback)
+  macro_analysis       → Gemini 3.5 Flash Lite (primary) → Ollama (fallback)
+  review               → Gemini 3.5 Flash Lite (primary) → Ollama (fallback)
   orchestrator         → Gemini 3.8 Flash (primary) → Ollama (fallback)
   reversal_review      → Gemini 3.8 Flash (primary) → Ollama (fallback)
   ESCALATION tasks     → Azure → Ollama fallback
@@ -14,12 +14,11 @@ Gemini 3.8 Flash free tier limits (verified aistudio.google.com, Oct 2026):
   RPM: 5   RPD: 20   TPM: 250,000
   Used for high-stakes reasoning only: orchestrator synthesis, reversal review.
 
-Gemma 4 31B free tier limits (verified aistudio.google.com, Oct 2026):
-  RPM: 30   RPD: 14,400   TPM: 16,000
-  Used for all analysis agents. Avg ~321 tokens/call = ~3% of RPD budget/day.
+Gemini 3.5 Flash Lite free tier limits (verified aistudio.google.com, Oct 2026):
+  RPM: 15   RPD: 500   TPM: 250,000
+  Used for all analysis agents. Avg ~321 tokens/call = ~77% of RPD budget/day.
   3 parallel calls per ticker possible — no local GPU contention.
-  Per-ticker latency: ~3-5s vs ~90s on Ollama sequential.
-  Expected cycle time: ~80s vs ~24min.
+  250K TPM means parallel calls have ample headroom (~963 tokens per ticker).
 
 Fallback chain:
   Gemma 429 / unavailable  → Ollama
@@ -33,7 +32,7 @@ from enum import Enum
 
 from llm.ollama_client import OllamaClient
 from llm.gemini_client import GeminiClient
-from llm.gemma_client import GemmaClient
+from llm.gemini_lite_client import GeminiLiteClient
 from llm.azure_client import AzureClient
 from llm.quota_manager import QuotaManager
 
@@ -42,16 +41,16 @@ logger = logging.getLogger(__name__)
 
 class TaskType(str, Enum):
     LOCAL      = "local"       # Ollama only (fallback/legacy)
-    GEMMA      = "gemma"       # Gemma 4 31B primary, Ollama fallback
+    GEMINI_LITE = "gemini_lite"       # Gemini 3.5 Flash Lite primary, Ollama fallback
     GEMINI     = "gemini"      # Gemini 3.8 Flash primary, Ollama fallback
     ESCALATION = "escalation"  # Azure primary, Ollama fallback
 
 
 ROUTING_MAP = {
-    "technical_analysis":   TaskType.GEMMA,       # analysis — high RPD, parallel-safe
-    "fundamental_analysis": TaskType.GEMMA,       # analysis — high RPD, parallel-safe
-    "macro_analysis":       TaskType.GEMMA,       # analysis — high RPD, parallel-safe
-    "review":               TaskType.GEMMA,       # internal review — same tier
+    "technical_analysis":   TaskType.GEMINI_LITE,       # analysis — high RPD, parallel-safe
+    "fundamental_analysis": TaskType.GEMINI_LITE,       # analysis — high RPD, parallel-safe
+    "macro_analysis":       TaskType.GEMINI_LITE,       # analysis — high RPD, parallel-safe
+    "review":               TaskType.GEMINI_LITE,       # internal review — same tier
     "orchestrator":         TaskType.GEMINI,      # thesis synthesis — best reasoning
     "reversal_review":      TaskType.GEMINI,      # exit decision — best reasoning
     "live_position_reeval": TaskType.ESCALATION,
@@ -63,7 +62,7 @@ class LLMRouter:
     """
     Routes LLM calls based on task type.
 
-    Gemma 4 31B: analysis agents (technical, fundamental, macro).
+    Gemini 3.5 Flash Lite: analysis agents (technical, fundamental, macro).
       High RPD (14,400/day) allows parallel calls per ticker.
       Falls back to Ollama on 429 or unavailability.
 
@@ -83,29 +82,29 @@ class LLMRouter:
         ollama_client: OllamaClient,
         nvidia_client=None,               # accepted, not used
         gemini_client: GeminiClient = None,
-        gemma_client: GemmaClient = None,
+        gemini_lite_client: GeminiLiteClient = None,
         azure_client: AzureClient = None,
         quota_manager: QuotaManager = None,
     ):
         self._ollama  = ollama_client
         self._gemini  = gemini_client
-        self._gemma   = gemma_client
+        self._gemini_lite  = gemini_lite_client
         self._azure   = azure_client
         self._quota   = quota_manager
 
         logger.info(
             "LLMRouter initialized — "
-            "Gemma: %s (analysis agents), "
+            "GeminiLite: %s (analysis agents — Gemini 3.5 Flash Lite), "
             "Gemini: %s (orchestrator + reversal_review), "
             "Ollama: always (fallback), "
             "Azure: %s (escalation only)",
-            "enabled" if (gemma_client and gemma_client._available) else "disabled",
+            "enabled" if (gemini_lite_client and gemini_lite_client._available) else "disabled",
             "enabled" if (gemini_client and gemini_client._available) else "disabled",
             "enabled" if azure_client else "disabled",
         )
 
     def _get_task_type(self, task: str) -> TaskType:
-        return ROUTING_MAP.get(task, TaskType.GEMMA)
+        return ROUTING_MAP.get(task, TaskType.GEMINI_LITE)
 
     async def complete(
         self,
@@ -121,8 +120,8 @@ class LLMRouter:
         """
         task_type = self._get_task_type(task)
 
-        if task_type == TaskType.GEMMA:
-            return await self._route_gemma(prompt, system, task)
+        if task_type == TaskType.GEMINI_LITE:
+            return await self._route_gemini_lite(prompt, system, task)
         elif task_type == TaskType.GEMINI:
             return await self._route_gemini(prompt, system, task)
         elif task_type == TaskType.LOCAL:
@@ -134,54 +133,55 @@ class LLMRouter:
             )
         raise ValueError(f"Unknown task type for task: {task}")
 
-    # ── Gemma 4 31B — analysis agents ────────────────────────────────────────
+    # ── Gemini 3.5 Flash Lite — analysis agents ────────────────────────────────────────
 
-    async def _route_gemma(self, prompt: str, system: str, task: str) -> tuple:
+    async def _route_gemini_lite(self, prompt: str, system: str, task: str) -> tuple:
         """
-        Route to Gemma 4 31B for analysis tasks.
+        Route to Gemini 3.5 Flash Lite for analysis tasks.
 
-        No quota pre-check via try_use() — RPD is 14,400/day vs ~384 calls/day
-        actual usage (3 agents × 16 tickers × 8 cycles). Quota tracking is
-        still recorded via record_use() for observability and alerting, but
-        budget enforcement is not applied: exhausting 14,400 RPD would require
-        37× normal usage, indicating a runaway loop that circuit-breakers would
-        catch first.
+        RPD is 500/day. Max normal usage = 3 agents × 16 tickers × 8 cycles
+        = 384 calls/day — 77% of budget. Quota tracking via record_use() for
+        observability. No try_use() pre-check (unlike Gemini) because RPM=15
+        means parallel calls within one ticker are the real constraint, not RPD.
+        If RPD approaches limit, the 429 handler falls back to Ollama gracefully.
+        WATCH: if ANALYSIS_CYCLE_MINUTES is reduced or watchlist expands beyond
+        16 tickers, recalculate: N_agents × N_tickers × cycles_per_day vs 500.
 
         On 429 (RPM spike from parallel calls) or any error: fall back to Ollama.
         """
-        gemma_ok = (
-            self._gemma is not None
-            and self._gemma._available
+        gemini_lite_ok = (
+            self._gemini_lite is not None
+            and self._gemini_lite._available
         )
 
-        if not gemma_ok:
+        if not gemini_lite_ok:
             logger.info(
-                "Gemma unavailable for task=%s — routing to Ollama", task
+                "GeminiLite unavailable for task=%s — routing to Ollama", task
             )
             return await self._route_local(prompt, system, task)
 
         try:
-            text, tokens = await self._gemma.complete(
+            text, tokens = await self._gemini_lite.complete(
                 prompt, system, task_type=task
             )
             if self._quota:
-                await self._quota.record_use("gemma", tokens)
+                await self._quota.record_use("gemini_lite", tokens)
             logger.info(
-                "LLM routed: task=%s tier=gemma tokens=%d", task, tokens
+                "LLM routed: task=%s tier=gemini_lite tokens=%d", task, tokens
             )
-            return text, tokens, "gemma"
+            return text, tokens, "gemini_lite"
 
         except Exception as e:
             err_str = str(e).lower()
             if "429" in err_str or "rpm" in err_str:
                 logger.warning(
-                    "Gemma 429/RPM spike for task=%s — falling back to Ollama. "
+                    "GeminiLite 429/RPM spike for task=%s — falling back to Ollama. "
                     "Error: %s",
                     task, str(e)
                 )
             else:
                 logger.error(
-                    "Gemma error for task=%s — falling back to Ollama. "
+                    "GeminiLite error for task=%s — falling back to Ollama. "
                     "Error: %s",
                     task, str(e)
                 )

@@ -78,7 +78,7 @@ def _build_all_components():
     from llm.ollama_client import OllamaClient
     from llm.nvidia_client import NvidiaClient
     from llm.gemini_client import GeminiClient
-    from llm.gemma_client import GemmaClient
+    from llm.gemini_lite_client import GeminiLiteClient
     from llm.azure_client import AzureClient
     from llm.quota_manager import QuotaManager
     from llm.router import LLMRouter
@@ -97,10 +97,10 @@ def _build_all_components():
         base_url=settings.NVIDIA_BASE_URL
     )
     gemini_client = GeminiClient(api_key=settings.GEMINI_API_KEY)
-    # Gemma 4 31B — uses same GEMINI_API_KEY as Gemini, different model string.
-    # Primary tier for all analysis agents (14,400 RPD vs Gemini's 20 RPD).
-    # Parallel calls safe — no local GPU contention.
-    gemma_client = GemmaClient(api_key=settings.GEMINI_API_KEY)
+    # Gemini 3.5 Flash Lite — uses same GEMINI_API_KEY as Gemini, different model string.
+    # Primary tier for all analysis agents (500 RPD vs Gemini 3.8 Flash's 20 RPD).
+    # Parallel calls safe — no local GPU contention. 250K TPM headroom.
+    gemini_lite_client = GeminiLiteClient(api_key=settings.GEMINI_API_KEY)
     azure_client = AzureClient(
         api_key=settings.AZURE_OPENAI_KEY,
         endpoint=settings.AZURE_OPENAI_ENDPOINT,
@@ -111,7 +111,7 @@ def _build_all_components():
         ollama_client=ollama_client,
         nvidia_client=nvidia_client,
         gemini_client=gemini_client,
-        gemma_client=gemma_client,
+        gemini_lite_client=gemini_lite_client,
         azure_client=azure_client,
         quota_manager=quota_manager
     )

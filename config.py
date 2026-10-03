@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     NVIDIA_DAILY_QUOTA: int = 50
     GEMINI_DAILY_QUOTA: int = 19
     AZURE_DAILY_QUOTA: int = 20
-    GEMMA_DAILY_QUOTA: int = 14400
+    GEMINI_LITE_DAILY_QUOTA: int = 14400
 
     # Logging
     LOG_LEVEL: str = "INFO"
