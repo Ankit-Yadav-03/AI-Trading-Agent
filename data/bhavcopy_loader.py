@@ -15,6 +15,12 @@ Point-in-time correctness:
     sorted ascending data with pandas_ta, which is forward-fill safe by default.
     The feature_version column lets downstream code reject stale features.
 
+Corporate actions:
+    NSE bhavcopy is NOT split/bonus/demerger adjusted. Prices and volume are
+    backward-adjusted from config/corporate_actions.csv (see corporate_actions.py,
+    detect_corporate_actions.py) BEFORE any feature is computed. Adding an event
+    rewrites that ticker's history, so rerun this loader for the affected tickers.
+
 Feature versioning:
     FEATURE_VERSION is bumped whenever indicator logic changes.
     Downstream models must filter: df[df["feature_version"] == EXPECTED_VERSION]
@@ -30,6 +36,8 @@ from pathlib import Path
 import pandas as pd
 import pandas_ta as ta
 
+from corporate_actions import adjust_ohlcv, load_actions
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(message)s",
@@ -43,7 +51,12 @@ FEATURES_DIR  = Path("data/features")
 
 # ── Feature version — bump this when indicator logic changes ──────────────────
 # Format: YYYYMMDD of the change. Downstream: filter df["feature_version"] == X
-FEATURE_VERSION = 20260822
+# 20261004: prices/volume backward-adjusted for corporate actions. Any downstream code
+# hard-coding the previous version (20260822) must be updated or it will drop every row.
+FEATURE_VERSION = 20261004
+
+# A |1-day return| above this after adjustment means a real shock or a missing event
+EXTREME_MOVE = 0.25
 
 # ── Minimum rows required to compute all indicators ───────────────────────────
 # EMA50 needs 50, MACD needs 35, ADX needs 14+14=28 warmup.
@@ -233,8 +246,8 @@ def write_ticker_parquet(df: pd.DataFrame, symbol: str) -> Path:
     return out_path
 
 
-def process_ticker(bhavcopy: pd.DataFrame, symbol: str) -> bool:
-    """Extract, compute features, and write Parquet for one ticker."""
+def process_ticker(bhavcopy: pd.DataFrame, symbol: str, actions: pd.DataFrame) -> bool:
+    """Extract, adjust for corporate actions, compute features, and write Parquet for one ticker."""
     ticker_df = bhavcopy[bhavcopy["symbol"] == symbol].copy()
 
     if ticker_df.empty:
@@ -243,10 +256,21 @@ def process_ticker(bhavcopy: pd.DataFrame, symbol: str) -> bool:
 
     ticker_df = ticker_df.sort_values("date").reset_index(drop=True)
     rows_in   = len(ticker_df)
+    ticker_df = adjust_ohlcv(ticker_df, symbol, actions)
 
     features_df = compute_features(ticker_df, symbol)
     if features_df.empty:
         return False
+
+    extreme = features_df.loc[features_df["return_1d"].abs() > EXTREME_MOVE, "date"]
+    if len(extreme):
+        logger.warning(
+            "%s: %d day(s) still show |1d return| > %.0f%% after adjustment (%s) — "
+            "genuine shock, or a corporate action missing from %s",
+            symbol, len(extreme), EXTREME_MOVE * 100,
+            ", ".join(d.strftime("%Y-%m-%d") for d in extreme.head(3)),
+            "config/corporate_actions.csv",
+        )
 
     valid_rows = int(features_df["min_history_ok"].sum())
     out_path   = write_ticker_parquet(features_df, symbol)
@@ -271,6 +295,16 @@ def main():
     )
     args = parser.parse_args()
 
+    try:
+        actions = load_actions()
+    except FileNotFoundError:
+        logger.error(
+            "config/corporate_actions.csv not found. Run data/detect_corporate_actions.py "
+            "(--accept-high) first — building features on unadjusted prices corrupts every indicator."
+        )
+        sys.exit(1)
+    logger.info("Loaded %d corporate action(s)", len(actions))
+
     bhavcopy = load_bhavcopy()
 
     if args.tickers:
@@ -288,7 +322,7 @@ def main():
 
     for symbol in tickers:
         try:
-            ok = process_ticker(bhavcopy, symbol)
+            ok = process_ticker(bhavcopy, symbol, actions)
             if ok:
                 success += 1
             else:

@@ -14,6 +14,12 @@ Point-in-time correctness:
     Only rows with date > last_existing_date are appended.
     No existing rows are modified.
 
+Corporate actions:
+    Existing files are already adjusted. If config/corporate_actions.csv holds an event
+    dated after a file's last row, appending would leave pre-event rows unadjusted, so
+    that ticker is refused until the full loader is rerun. New rows that jump > 25%
+    overnight are appended but logged — run data/detect_corporate_actions.py.
+
 Feature version:
     Must match FEATURE_VERSION in bhavcopy_loader.py.
     If you bump the version there, re-run the full loader instead of this script.
@@ -27,6 +33,8 @@ from pathlib import Path
 import pandas as pd
 import pandas_ta as ta
 
+from corporate_actions import load_actions, pending_actions
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(message)s",
@@ -36,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 BHAVCOPY_PATH   = Path("data/bhavcopy/combined.parquet")
 FEATURES_DIR    = Path("data/features")
-FEATURE_VERSION = 20260822   # must match bhavcopy_loader.py
+FEATURE_VERSION = 20261004   # must match bhavcopy_loader.py
 
 # How many existing rows to load as indicator warmup context.
 # Must be >= max indicator period (EMA50=50, ADX=28, MACD=35) + buffer.
@@ -161,6 +169,7 @@ def _compute_features_on_window(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
 def append_ticker(
     bhavcopy: pd.DataFrame,
     symbol: str,
+    actions: pd.DataFrame,
     since: pd.Timestamp | None = None,
 ) -> str:
     """
@@ -170,6 +179,7 @@ def append_ticker(
       "appended N rows"
       "up to date"
       "no existing file — run full loader"
+      "corporate action pending — run full loader"
       "not in bhavcopy"
       "error: <msg>"
     """
@@ -188,6 +198,9 @@ def append_ticker(
     # Find cutoff date — last date in existing file (or --since override)
     existing = pd.read_parquet(out_path, columns=["date"])
     last_existing_date = pd.to_datetime(existing["date"]).max()
+
+    if not pending_actions(actions, symbol, last_existing_date).empty:
+        return "corporate action pending — run full loader"
 
     cutoff = since if since is not None else last_existing_date
     new_rows = new_raw[new_raw["date"] > cutoff]
@@ -215,6 +228,14 @@ def append_ticker(
 
     if new_featured.empty:
         return "up to date"
+
+    shocks = new_featured.loc[new_featured["return_1d"].abs() > 0.25, "date"]
+    if len(shocks):
+        logger.warning(
+            "%s: new row(s) with |1d return| > 25%% (%s) — genuine shock, or an unrecorded "
+            "corporate action: run data/detect_corporate_actions.py",
+            symbol, ", ".join(d.strftime("%Y-%m-%d") for d in shocks.head(3))
+        )
 
     # Ensure column order matches existing file before appending
     expected_cols = list(existing_full.columns)
@@ -251,20 +272,26 @@ def main():
         len(tickers),
         f", since={args.since}" if since else ""
     )
+    try:
+        actions = load_actions()
+    except FileNotFoundError:
+        logger.error("config/corporate_actions.csv not found — run "
+                     "data/detect_corporate_actions.py (--accept-high) first")
+        sys.exit(1)
     bhavcopy = load_bhavcopy_eq()
 
     results = {"appended": [], "up_to_date": [], "missing": [], "error": []}
 
     for symbol in tickers:
         try:
-            status = append_ticker(bhavcopy, symbol, since=since)
+            status = append_ticker(bhavcopy, symbol, actions, since=since)
             if status.startswith("appended"):
                 logger.info("%s: %s", symbol, status)
                 results["appended"].append(symbol)
             elif status == "up to date":
                 logger.debug("%s: already up to date", symbol)
                 results["up_to_date"].append(symbol)
-            elif "no existing file" in status:
+            elif "run full loader" in status:
                 logger.warning("%s: %s", symbol, status)
                 results["missing"].append(symbol)
             else:
