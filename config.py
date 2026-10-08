@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     UPSTOX_ACCESS_TOKEN: str = ""
 
     BROKER: str = "paper"
-    PAPER_INITIAL_CAPITAL: float = 100000.0
+    PAPER_INITIAL_CAPITAL: float = 50000.0
     DATA_SOURCE: str = "upstox"
     MARKET: str = "india"
     MARKET_TIMEZONE: str = "Asia/Kolkata"
