@@ -26,6 +26,7 @@ from typing import Optional
 from utils.time_utils import now_ist_naive
 from agents.base_agent import BaseAgent
 from llm.router import LLMRouter
+from utils.input_archive import ArchivingRouter
 from memory.vector_store import VectorStore
 from models.signal import SignalOutput
 from models.thesis import TradeThesis
@@ -202,7 +203,7 @@ class OrchestratorAgent(BaseAgent):
 
     def __init__(self, llm_router: LLMRouter, vector_store: VectorStore):
         super().__init__("OrchestratorAgent")
-        self._router = llm_router
+        self._router = ArchivingRouter(llm_router, self.name)
         self._vector_store = vector_store
         self._system_prompt = _load_prompt("orchestrator.txt")
         self._last_no_trade_parsed = {}

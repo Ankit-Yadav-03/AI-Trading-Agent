@@ -17,6 +17,7 @@ from utils.time_utils import now_ist_naive
 from agents.base_agent import BaseAgent
 from agents.data_ingestion_agent import IngestionResult
 from llm.router import LLMRouter
+from utils.input_archive import ArchivingRouter
 from models.signal import SignalOutput
 from market_data.indicators import compute_full_indicators
 from config import settings
@@ -84,7 +85,7 @@ class AnalysisAgent(BaseAgent):
             f"Invalid analysis_type: {analysis_type}"
         super().__init__(f"AnalysisAgent.{analysis_type}")
         self._type = analysis_type
-        self._router = llm_router
+        self._router = ArchivingRouter(llm_router, self.name)
         self._calendar = calendar  # Only used by macro agent
         self._system_prompt = _load_prompt(f"{analysis_type}_analysis.txt")
 

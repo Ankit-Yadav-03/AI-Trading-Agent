@@ -10,6 +10,7 @@ data/bhavcopy/
 data/features/
 storage/earnings_cache.db
 storage/trading_agent.db
+storage/agent_inputs/
 storage/chroma/
 logs/*.log
 *.egg-info/

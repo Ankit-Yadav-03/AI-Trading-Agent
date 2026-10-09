@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from utils.trading_calendar import trading_days_between
 from utils.time_utils import today_ist, now_ist, now_ist_naive
+from utils.input_archive import current_ticker as _archive_ticker
 from scheduler.cycle_tracker import CycleTracker
 from models.signal import WatchlistItem, SystemFlag, Signal, TickerSignalCache, SignalOutput
 from models.thesis import TradeThesis
@@ -1082,6 +1083,7 @@ async def run_analysis_cycle(
         for ticker in tickers:
             try:
                 logger.info("Processing ticker: %s", ticker)
+                _archive_ticker.set(ticker)
 
                 # ── Skip if valid thesis already exists today ──
                 if await _thesis_exists_today(ticker, session_factory):
