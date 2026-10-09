@@ -1,14 +1,20 @@
 """
-cost_model/india_cost_model.py — IndiaCostModel for Zerodha delivery trading.
-Fully implemented now to avoid rework on migration.
+cost_model/india_cost_model.py — IndiaCostModel for Indian delivery (CNC) equity trading.
 
-Charges (Zerodha delivery):
-- Brokerage: 0 (free for delivery)
+Charges:
+- Brokerage: broker-specific, flat per executed order (settings.DELIVERY_BROKERAGE_PER_ORDER;
+  Zerodha delivery: 0)
+- DP (depository participant) charge: broker-specific, flat per scrip per sell day,
+  excluding GST (settings.DP_CHARGE_PER_SELL; Zerodha: 13.0). Charged on SELL only, regardless
+  of quantity — so it weighs heavily on small positions.
 - STT: 0.1% on sell side only
 - Exchange transaction charge: 0.00325% of turnover
 - SEBI charge: 0.0001% of turnover
-- GST: 18% on (brokerage + exchange charge + SEBI charge)
+- GST: 18% on (brokerage + DP charge + exchange charge + SEBI charge)
 - Stamp duty: 0.015% on buy side only
+
+The two broker-specific values come from config so that switching BROKER only needs a .env
+change. Pass explicit values to the constructor to override (tests, comparing brokers).
 
 Tax:
 - STCG: 15% (holding < 365 days)
@@ -16,6 +22,7 @@ Tax:
 """
 import logging
 
+from config import settings
 from cost_model.base import CostModelInterface
 
 logger = logging.getLogger(__name__)
@@ -23,9 +30,8 @@ logger = logging.getLogger(__name__)
 _STT_RATE = 0.001              # 0.1% on sell side
 _EXCHANGE_CHARGE_RATE = 0.0000325  # 0.00325% of turnover
 _SEBI_CHARGE_RATE = 0.000001       # 0.0001% of turnover
-_GST_RATE = 0.18               # 18% on (brokerage + exchange + SEBI)
+_GST_RATE = 0.18               # 18% on (brokerage + DP + exchange + SEBI)
 _STAMP_DUTY_RATE = 0.00015     # 0.015% on buy side
-_BROKERAGE = 0                 # Zerodha delivery: free
 _STCG_RATE = 0.15              # 15% short-term capital gains tax
 _LTCG_RATE = 0.10              # 10% long-term capital gains tax
 _LTCG_EXEMPT = 100_000         # ₹1 lakh exempt per year (LTCG)
@@ -34,9 +40,28 @@ _LTCG_HOLDING_DAYS = 365       # Holding period for LTCG treatment
 
 class IndiaCostModel(CostModelInterface):
     """
-    India cost model for Zerodha delivery (equity) trading.
-    All rate constants defined at module level — update rates as regulations change.
+    India cost model for delivery equity trading.
+    Statutory rates are module-level constants (update as regulations change); broker-specific
+    brokerage and DP charge are read from settings unless passed explicitly.
     """
+
+    def __init__(
+        self,
+        dp_charge_per_sell: float | None = None,
+        brokerage_per_order: float | None = None,
+    ):
+        super().__init__()
+        self._dp_charge = (settings.DP_CHARGE_PER_SELL
+                           if dp_charge_per_sell is None else dp_charge_per_sell)
+        self._brokerage = (settings.DELIVERY_BROKERAGE_PER_ORDER
+                           if brokerage_per_order is None else brokerage_per_order)
+        if self._dp_charge < 0 or self._brokerage < 0:
+            raise ValueError("DP charge and brokerage must be >= 0")
+
+    @property
+    def dp_charge_incl_gst(self) -> float:
+        """DP charge per sell as actually debited (INR, GST included)."""
+        return self._dp_charge * (1 + _GST_RATE)
 
     def calculate_transaction_cost(self, price: float, qty: int, side: str) -> float:
         """
@@ -48,14 +73,16 @@ class IndiaCostModel(CostModelInterface):
         exchange_charge = turnover * _EXCHANGE_CHARGE_RATE
         sebi_charge = turnover * _SEBI_CHARGE_RATE
         stamp_duty = turnover * _STAMP_DUTY_RATE if side == "buy" else 0.0
-        brokerage = _BROKERAGE
-        gst = (brokerage + exchange_charge + sebi_charge) * _GST_RATE
-        total = stt + exchange_charge + sebi_charge + stamp_duty + gst
+        brokerage = self._brokerage
+        dp_charge = self._dp_charge if side == "sell" else 0.0
+        gst = (brokerage + dp_charge + exchange_charge + sebi_charge) * _GST_RATE
+        total = stt + exchange_charge + sebi_charge + stamp_duty + brokerage + dp_charge + gst
 
         logger.debug(
             "India cost (%s): turnover=%.2f stt=%.2f exchange=%.2f sebi=%.2f "
-            "stamp=%.2f gst=%.2f total=%.2f",
-            side, turnover, stt, exchange_charge, sebi_charge, stamp_duty, gst, total
+            "stamp=%.2f brokerage=%.2f dp=%.2f gst=%.2f total=%.2f",
+            side, turnover, stt, exchange_charge, sebi_charge, stamp_duty,
+            brokerage, dp_charge, gst, total
         )
         return total
 

@@ -67,7 +67,6 @@ def parse_args():
     ap.add_argument("--lookback", type=int, default=252)
     ap.add_argument("--skip", type=int, default=21)
     ap.add_argument("--slippage-bps", type=float, default=5.0)
-    ap.add_argument("--dp-charge", type=float, default=15.93)
     ap.add_argument("--n-boot", type=int, default=10_000)
     ap.add_argument("--allow-dirty", action="store_true")
     return ap.parse_args()
@@ -167,8 +166,7 @@ def period_returns(curve: pd.Series, freq: str) -> pd.Series:
 def main():
     args = parse_args()
     mp = MomentumParams(args.top_n, args.hold_rank, args.lookback, args.skip)
-    cost = Params(capital=args.capital, slippage=args.slippage_bps / 10_000.0,
-                  dp_charge=args.dp_charge)
+    cost = Params(capital=args.capital, slippage=args.slippage_bps / 10_000.0)
 
     frames = load_universe(NIFTY50_TICKERS, FEATURES_DIR)
     if not frames:
@@ -185,7 +183,7 @@ def main():
     print(f"{SEP}\n  VARIANT C — monthly 12-1 momentum | top {mp.top_n}, hold while rank <= {mp.hold_rank} | "
           f"capital Rs {args.capital:,.0f}\n{SEP}")
     print("  Biases: survivorship (today's large caps), benchmark is frictionless and daily-rebalanced,")
-    print("  entry at next open, DP charge/slippage PROPOSED. Params are literature defaults, not tuned.")
+    print("  entry at next open, slippage PROPOSED, DP charge from config. Params are literature defaults, not tuned.")
     if warnings:
         print("DATA QUALITY WARNINGS:")
         for w in warnings:

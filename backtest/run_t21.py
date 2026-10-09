@@ -66,7 +66,6 @@ def parse_args():
     ap.add_argument("--max-pos-pct", type=float, default=0.20)
     ap.add_argument("--max-per-sector", type=int, default=2)
     ap.add_argument("--slippage-bps", type=float, default=5.0)
-    ap.add_argument("--dp-charge", type=float, default=15.93)
     ap.add_argument("--n-boot", type=int, default=10_000)
     ap.add_argument("--allow-dirty", action="store_true",
                     help="print a verdict even though unacknowledged >25%% single-day moves "
@@ -83,7 +82,7 @@ def build_params(a) -> Params:
         max_hold=a.max_hold, risk_pct=a.risk_pct, max_pos_pct=a.max_pos_pct,
         max_positions=settings.MAX_OPEN_POSITIONS, max_per_sector=a.max_per_sector,
         max_sector_conc=settings.MAX_SECTOR_CONCENTRATION,
-        slippage=a.slippage_bps / 10_000.0, dp_charge=a.dp_charge,
+        slippage=a.slippage_bps / 10_000.0,
     )
 
 
@@ -307,7 +306,7 @@ def main():
           f"{min(f['date'].min() for f in frames.values()).date()} -> "
           f"{max(f['date'].max() for f in frames.values()).date()}")
     print("  Biases: survivorship (today's Nifty 50), regime from composite proxy (no NIFTY series),")
-    print("  entry at next open (live uses limit orders), DP charge/slippage/sizing are PROPOSED.")
+    print("  entry at next open (live uses limit orders), slippage PROPOSED; DP charge from config.")
     if replay_window is None:
         print("  Replay window not given: ALL folds treated as in-sample for the 2.0x ATR stop.")
     print(SEP)

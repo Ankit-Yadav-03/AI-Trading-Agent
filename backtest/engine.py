@@ -11,9 +11,9 @@ Design (all frozen by the T2.1 spec):
   - One open trade per ticker (a new signal while a trade is open is ignored), so
     trades are not overlapping copies of each other.
   - Trades that never exit before the data ends are dropped (censored), and counted.
-  - Costs: IndiaCostModel transaction costs + DP charge per sell + slippage on both
-    fills. Capital-gains tax is deliberately excluded: it is not a property of the
-    signal, and the model taxes gains without offsetting losses.
+  - Costs: IndiaCostModel (which includes the broker's brokerage and DP charge, set in
+    config) + slippage on both fills. Capital-gains tax is deliberately excluded: it is
+    not a property of the signal, and the model taxes gains without offsetting losses.
 """
 import logging
 from dataclasses import dataclass
@@ -40,7 +40,6 @@ class Params:
     max_sector_conc: float = 0.30
     cash_buffer: float = 0.10         # rules.py CASH_BUFFER_PCT
     slippage: float = 0.0005          # per side, fraction of price
-    dp_charge: float = 15.93          # per sell; 13.5 + 18% GST. VERIFY with broker schedule
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
@@ -137,7 +136,7 @@ def entry_fill_cost(entry_raw: float, qty: int, cm, p: Params, mult: float = 1.0
 
 def exit_fill_cost(exit_raw: float, qty: int, cm, p: Params, mult: float = 1.0):
     fill = exit_raw * (1.0 - p.slippage * mult)
-    cost = (cm.calculate_transaction_cost(fill, qty, "sell") + p.dp_charge) * mult
+    cost = cm.calculate_transaction_cost(fill, qty, "sell") * mult
     return fill, cost
 
 
@@ -221,7 +220,7 @@ def price_signal_level(raw: pd.DataFrame, cm, p: Params, mult: float = 1.0) -> p
             "gross_pnl": gross,
             "net_pnl": net,
             "friction": gross - net,
-            "dp_share": p.dp_charge * mult,
+            "dp_share": cm.dp_charge_incl_gst * mult,
             "risk_pct_actual": qty * t.risk_per_share / p.capital,
             "r_net": net / (qty * t.risk_per_share),
         })

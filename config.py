@@ -18,10 +18,18 @@ class Settings(BaseSettings):
     UPSTOX_ACCESS_TOKEN: str = ""
 
     BROKER: str = "paper"
-    PAPER_INITIAL_CAPITAL: float = 50000.0
+    PAPER_INITIAL_CAPITAL: float = 100000.0
     DATA_SOURCE: str = "upstox"
     MARKET: str = "india"
     MARKET_TIMEZONE: str = "Asia/Kolkata"
+
+    # Delivery-equity fee schedule of the broker you are paper trading AS (or going live with).
+    # Costs feed the risk agent (net R:R, minimum viable profit), paper P&L and the backtests.
+    # Change these two values in .env when you switch BROKER (zerodha / upstox / ...);
+    # take them from that broker's published charges page.
+    DELIVERY_BROKERAGE_PER_ORDER: float = 0.0   # flat INR per executed order (Zerodha delivery: 0)
+    DP_CHARGE_PER_SELL: float = 13.0            # INR per scrip per sell day, EXCLUDING 18% GST (Zerodha: 13.0 = 15.34 incl.)
+
 
     AUTO_APPROVE_HIGH_CONVICTION: bool = True
 

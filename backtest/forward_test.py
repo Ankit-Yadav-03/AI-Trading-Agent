@@ -59,6 +59,9 @@ def parse_args():
     ap.add_argument("--min-n", type=int, default=30,
                     help="minimum evaluations per group (with completed windows) before a verdict")
     ap.add_argument("--n-boot", type=int, default=10_000)
+    ap.add_argument("--since", type=pd.Timestamp, default=None,
+                    help="only evaluate decisions on/after this date: use the forward-test-start tag date,\n"
+                         "so decisions made by an earlier system version never enter the test")
     return ap.parse_args()
 
 
@@ -195,6 +198,8 @@ def rank_ic_ci(df: pd.DataFrame, score: str, col: str, alpha: float, n_boot: int
 def main():
     args = parse_args()
     signals, theses, no_trade = load_db(args.db)
+    if args.since is not None:
+        signals, theses, no_trade = (d[d["date"] >= args.since] for d in (signals, theses, no_trade))
     frames = load_universe(NIFTY50_TICKERS, FEATURES_DIR)
     if not frames:
         logger.error("No feature files loaded. Run from the repo root.")
