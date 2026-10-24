@@ -17,9 +17,15 @@ import asyncio
 import logging
 import time
 
+from config import settings
+from llm.genai_response import parse_response
+
 logger = logging.getLogger(__name__)
 
 _GEMINI_MODEL = "gemini-3.8-flash"
+
+# Tasks whose prompts demand a JSON object: the API is told to emit JSON only (no prose, no fences).
+_JSON_TASKS = {"orchestrator"}
 
 
 class GeminiClient:
@@ -47,10 +53,11 @@ class GeminiClient:
 
         logger.info("GeminiClient initialized: model=%s available=%s", _GEMINI_MODEL, self._available)
 
-    def _call_gemini_sync(self, prompt: str, system: str) -> tuple:
+    def _call_gemini_sync(self, prompt: str, system: str, task_type: str) -> tuple:
         """
         Synchronous Gemini SDK call.
         Wrapped in asyncio.to_thread() by the caller.
+        Returns (text, total_tokens, thinking_tokens, finish_reason).
         """
         from google.genai import types
 
@@ -60,21 +67,24 @@ class GeminiClient:
         else:
             full_contents = prompt
 
+        # Gemini 3 models default to the HIGHEST thinking level when none is set. That reasoning is
+        # billed against max_output_tokens and takes minutes per call, so it is set explicitly.
+        config = {
+            "thinking_config": types.ThinkingConfig(
+                thinking_level=settings.GEMINI_THINKING_LEVEL
+            ),
+            "temperature": 0.1,
+            "max_output_tokens": settings.GEMINI_MAX_OUTPUT_TOKENS,
+        }
+        if task_type in _JSON_TASKS:
+            config["response_mime_type"] = "application/json"
+
         response = self._client.models.generate_content(
             model=_GEMINI_MODEL,
             contents=full_contents,
-            config=types.GenerateContentConfig(
-                temperature=0.1,
-                max_output_tokens=4096,
-            )
+            config=types.GenerateContentConfig(**config),
         )
-
-        text = response.text or ""
-        tokens = 0
-        if response.usage_metadata:
-            tokens = response.usage_metadata.total_token_count or 0
-
-        return text, tokens
+        return parse_response(response)
 
     async def complete(
         self,
@@ -94,14 +104,20 @@ class GeminiClient:
 
         start = time.monotonic()
         try:
-            text, tokens = await asyncio.to_thread(
-                self._call_gemini_sync, prompt, system
+            text, tokens, thoughts, finish = await asyncio.to_thread(
+                self._call_gemini_sync, prompt, system, task_type
             )
             latency = (time.monotonic() - start) * 1000
             logger.info(
-                "Gemini call: model=%s task=%s tokens=%d latency=%.0fms",
-                _GEMINI_MODEL, task_type, tokens, latency
+                "Gemini call: model=%s task=%s tokens=%d thinking=%d finish=%s latency=%.0fms",
+                _GEMINI_MODEL, task_type, tokens, thoughts, finish, latency
             )
+            if finish == "MAX_TOKENS":
+                logger.warning(
+                    "Gemini output hit the token cap (task=%s thinking=%d tokens): the JSON is "
+                    "likely truncated. Lower GEMINI_THINKING_LEVEL or raise GEMINI_MAX_OUTPUT_TOKENS.",
+                    task_type, thoughts
+                )
             return text, tokens
 
         except Exception as e:

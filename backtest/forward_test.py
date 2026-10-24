@@ -6,7 +6,14 @@ No change to jobs.py is needed: the paper-trading database already records every
 with a timestamp written BEFORE the outcome exists. This script reads them read-only, joins
 realised prices from the (append-updated) warehouse, and answers one question:
 
-    Are tickers the system TRADED better than tickers it evaluated but did NOT trade?
+    Are tickers the LLM layer SELECTED (generated a thesis for) better than tickers the system
+    evaluated but did not select?
+
+Selection = a thesis was generated, whether or not the risk gate then approved it: the risk
+gate's mechanics (reward-to-risk floors, cash, sector caps) are independent of the LLM's judgment
+and would otherwise starve the test of samples. Evaluations where the system failed to evaluate
+(JSON parse failure, null reason, signals with no recorded decision) are DATA_FAILURE / NO_DECISION and
+are excluded from the comparison and reported separately. TRADED is shown as a sub-group.
 
 Unit of analysis: one (ticker, trading day) evaluation. Outcome: excess return = the ticker's
 return from the NEXT open to the close h trading days after the evaluation day (h = 5, 10, 20),
@@ -121,6 +128,8 @@ def build_evaluations(signals, theses, no_trade) -> pd.DataFrame:
     no_trade = no_trade.assign(category="ORCH_NO_TRADE")
     for prefix, label in GATE_PREFIXES:
         no_trade.loc[no_trade["no_trade_reason"].fillna("").str.startswith(prefix), "category"] = label
+    reason = no_trade["no_trade_reason"].fillna("").str.strip()
+    no_trade.loc[(reason == "") | reason.str.startswith("json_parse_failure"), "category"] = "DATA_FAILURE"
     nt_cat = no_trade.groupby(["ticker", "date"])["category"].first()
 
     keys = scores.index.union(approved.index).union(nt_cat.index).union(pd.MultiIndex.from_tuples(
@@ -134,6 +143,8 @@ def build_evaluations(signals, theses, no_trade) -> pd.DataFrame:
     short = approved["direction"] == "short"
     ev.loc[short[short].index, "sign"] = -1.0
     ev["traded"] = ev["decision"] == "TRADED"
+    ev["selected"] = ev["decision"].isin(["TRADED", "THESIS_BLOCKED"])
+    ev["usable"] = ~ev["decision"].isin(["DATA_FAILURE", "NO_DECISION"])
     return ev.reset_index()
 
 
@@ -218,20 +229,23 @@ def main():
         print("  Nothing to evaluate yet.")
         return
 
+    print(f"  Usable for comparison: {int(ev['usable'].sum())} (selected {int((ev['selected'] & ev['usable']).sum())}, "
+          f"not selected {int((~ev['selected'] & ev['usable']).sum())}); "
+          f"excluded as data failures / no decision: {int((~ev['usable']).sum())}")
     print(f"\n── MEAN EXCESS RETURN vs universe, % (date-clustered {conf:.1f}% CI) ──")
     verdict_lines = []
     for h in HORIZONS:
         col = f"x{h}"
-        traded, rest = ev["traded"], ~ev["traded"]
+        traded, rest = ev["selected"] & ev["usable"], ~ev["selected"] & ev["usable"]
         n_t, n_r = int((traded & ev[col].notna()).sum()), int((rest & ev[col].notna()).sum())
-        print(f"\n  Horizon {h} trading days — complete windows: traded n={n_t}, not-traded n={n_r}")
+        print(f"\n  Horizon {h} trading days — complete windows: selected n={n_t}, not-selected n={n_r}")
         rows = []
-        for label, mask in (("TRADED", traded), ("NOT TRADED (all)", rest)):
+        for label, mask in (("SELECTED (thesis generated)", traded), ("NOT SELECTED (usable)", rest)):
             m, lo, hi = cluster_ci(ev, col, mask, None, alpha, args.n_boot)
             rows.append({"group": label, "n": int((mask & ev[col].notna()).sum()),
                          "mean%": m * 100, "ci_lo%": lo * 100, "ci_hi%": hi * 100,
                          "hit%": float((ev.loc[mask, col].dropna() > 0).mean() * 100)})
-        for label in sorted(set(ev["decision"]) - {"TRADED"}):
+        for label in sorted(set(ev["decision"])):
             mask = ev["decision"] == label
             sub = ev.loc[mask, col].dropna()
             rows.append({"group": f"  - {label}", "n": len(sub), "mean%": sub.mean() * 100 if len(sub) else np.nan,
@@ -241,21 +255,22 @@ def main():
         d, lo, hi = cluster_ci(ev, col, traded, rest, alpha, args.n_boot)
         se_note = f"{d * 100:+.3f}% [{lo * 100:+.3f}%, {hi * 100:+.3f}%]" if np.isfinite(d) else "n/a"
         if min(n_t, n_r) < args.min_n:
-            verdict = f"INSUFFICIENT (need >= {args.min_n} per group; traded n={n_t})"
+            verdict = f"INSUFFICIENT (need >= {args.min_n} per group; selected n={n_t})"
         elif lo > 0:
-            verdict = "LLM-TRADED BEAT NOT-TRADED (CI above zero)"
+            verdict = "SELECTED BEAT NOT-SELECTED (CI above zero)"
         elif hi < 0:
-            verdict = "LLM-TRADED WORSE THAN NOT-TRADED (CI below zero)"
+            verdict = "SELECTED WORSE THAN NOT-SELECTED (CI below zero)"
         else:
             verdict = "NOT DISTINGUISHABLE FROM ZERO"
-        print(f"  Traded minus not-traded: {se_note}  ->  {verdict}")
+        print(f"  Selected minus not-selected: {se_note}  ->  {verdict}")
         verdict_lines.append(f"h={h}: {verdict}")
 
     print(f"\n── PER-AGENT SIGNAL QUALITY: rank correlation of signed confidence with excess return ──")
     rows = []
+    usable = ev[ev["usable"]]
     for score in [c for c in ev.columns if c.startswith("score_")]:
         for h in HORIZONS:
-            r, lo, hi, n = rank_ic_ci(ev, score, f"x{h}", alpha, args.n_boot)
+            r, lo, hi, n = rank_ic_ci(usable, score, f"x{h}", alpha, args.n_boot)
             rows.append({"agent": score[6:], "h": h, "n": n, "corr": r, f"ci_lo": lo, "ci_hi": hi,
                          "verdict": "n/a" if not np.isfinite(r) else
                          ("positive" if lo > 0 else "negative" if hi < 0 else "indistinguishable from 0")})

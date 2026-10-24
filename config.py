@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     GEMINI_DAILY_QUOTA: int = 19
     AZURE_DAILY_QUOTA: int = 20
     GEMINI_LITE_DAILY_QUOTA: int = 14400
+    GEMINI_LITE_THINKING_LEVEL: str = "minimal"
+    GEMINI_LITE_MAX_OUTPUT_TOKENS: int = 4096
+    GEMINI_THINKING_LEVEL: str = "low"
+    GEMINI_MAX_OUTPUT_TOKENS: int = 8192
 
     # Logging
     LOG_LEVEL: str = "INFO"
