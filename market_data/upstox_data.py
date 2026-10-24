@@ -259,6 +259,29 @@ def _infer_sentiment(headline: str) -> Optional[str]:
     return "neutral"
 
 
+def _match_quote(data: dict, instrument_key: str) -> Optional[dict]:
+    """
+    Return the LTP quote whose identity matches the requested instrument_key, else None.
+
+    Upstox v2 keys the response by "EXCHANGE:TRADINGSYMBOL" (e.g. "NSE_EQ:AXISBANK"), while the
+    real identity travels inside each quote as "instrument_token" ("NSE_EQ|INE238A01034").
+    Identity is therefore verified on instrument_token and never inferred from the dictionary key:
+    symbol and ISIN are different identifiers and treating them as equivalent is how wrong-stock
+    prices get through. Only when a quote carries no instrument_token at all (older response
+    format) does an exact key match, in colon or pipe form, count as identity.
+    """
+    for key, quote in data.items():
+        if not isinstance(quote, dict):
+            continue
+        token = quote.get("instrument_token")
+        if token is not None:
+            if token == instrument_key:
+                return quote
+        elif key in (instrument_key, instrument_key.replace("|", ":")):
+            return quote
+    return None
+
+
 class UpstoxData(MarketDataInterface):
     """
     Market data implementation using Upstox REST APIs directly via httpx.
@@ -657,8 +680,8 @@ class UpstoxData(MarketDataInterface):
 
         NOTE: Upstox v2 LTP REST endpoint returns no timestamp — freshness
         cannot be proven from the response alone. Validation applied here:
-          - Response key must match expected instrument_key (no silent fallback
-            to arbitrary first key when key format changes)
+          - Response identity is verified on the quote's instrument_token (the v2 response
+            is keyed by trading symbol, not ISIN); no silent fallback to an arbitrary key
           - Returned price must be >= _LTP_MIN_PRICE_FLOOR (guards against
             zero/near-zero prices that callers may not catch with truthiness checks)
           - All outcomes (price, None, rejection) are logged for forensic trail
@@ -693,57 +716,14 @@ class UpstoxData(MarketDataInterface):
                     )
                     return None
 
-                data = response.json().get("data", {})
-
-                # Upstox response uses colon separator in keys (NSE_EQ:ISIN)
-                # while our instrument_key uses pipe (NSE_EQ|ISIN).
-                # Normalize ONCE: try colon form first (standard response format),
-                # then pipe form (in case Upstox normalises it server-side).
-                # Only reject if the ISIN portion doesn't match our request.
-                response_key_colon = instrument_key.replace("|", ":")
-                response_key_pipe  = instrument_key  # original pipe form
-
-                quote = data.get(response_key_colon) or data.get(response_key_pipe)
-
+                data = response.json().get("data") or {}
+                quote = _match_quote(data, instrument_key)
                 if quote is None:
-                    available_keys = list(data.keys())
-                    if not available_keys:
-                        logger.warning(
-                            "LTP response empty data dict for %s", instrument_key
-                        )
-                        return None
-
-                    # Last-resort: if exactly one key returned and its ISIN suffix
-                    # matches ours (regardless of separator), use it safely.
-                    if len(available_keys) == 1:
-                        actual_key = available_keys[0]
-                        # Normalise both to pipe form for comparison
-                        if actual_key.replace(":", "|") == instrument_key:
-                            quote = data[actual_key]
-                            logger.debug(
-                                "LTP key recovered via normalisation: "
-                                "expected '%s' got '%s' for %s",
-                                response_key_colon, actual_key, instrument_key
-                            )
-                        else:
-                            logger.warning(
-                                "LTP key mismatch for %s: expected '%s' got '%s' — "
-                                "ISIN mismatch, refusing to prevent wrong-stock price",
-                                instrument_key, response_key_colon, actual_key
-                            )
-                            return None
-                    else:
-                        # Multiple keys, none matching — ambiguous response
-                        logger.warning(
-                            "LTP expected key '%s' not in response for %s. "
-                            "Available keys: %s — returning None to prevent ambiguity",
-                            response_key_colon, instrument_key, available_keys[:5]
-                        )
-                        return None
-
-                if not isinstance(quote, dict):
                     logger.warning(
-                        "LTP unexpected quote type for %s: %s", instrument_key, type(quote)
+                        "LTP identity mismatch for %s: response keys=%s instrument_tokens=%s — "
+                        "refusing the price to prevent a wrong-stock quote",
+                        instrument_key, list(data)[:5],
+                        [q.get("instrument_token") for q in data.values() if isinstance(q, dict)][:5]
                     )
                     return None
 
