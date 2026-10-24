@@ -49,6 +49,12 @@ _MAX_TARGET_MULTIPLIER = 6.0
 _DEFAULT_STOP_MULTIPLIER = 2.0
 _DEFAULT_TARGET_MULTIPLIER = 2.5
 
+# Minimum gross reward:risk for a thesis. The risk agent requires R:R >= 1.45 after round-trip
+# costs (before tax); with the broker's flat DP charge that needs roughly 1.6-1.7 gross for
+# 3-6% stops on positions of Rs 10k+, so 1.7 leaves a margin. Theses below it get their target
+# pushed out to exactly this ratio.
+_MIN_TARGET_RR = 1.7
+
 
 def _load_prompt(filename: str) -> str:
     path = os.path.join(_PROMPT_DIR, filename)
@@ -454,14 +460,14 @@ class OrchestratorAgent(BaseAgent):
         risk = abs(entry_price - stop_loss)
         reward = abs(take_profit - entry_price)
         rr = reward / risk if risk > 0 else 0
-        if rr < 1.5:
+        if rr < _MIN_TARGET_RR:
             logger.warning(
-                "Orchestrator R:R too low: ticker=%s R:R=%.2f (min 1.5). "
+                "Orchestrator R:R too low: ticker=%s R:R=%.2f (min %.2f). "
                 "Increasing target multiplier to meet minimum.",
-                ticker, rr
+                ticker, rr, _MIN_TARGET_RR
             )
-            # Auto-correct: set target multiplier to achieve exactly 1.6:1
-            corrected_target_mult = stop_mult * 1.6
+            # Auto-correct: set target multiplier to achieve exactly _MIN_TARGET_RR : 1
+            corrected_target_mult = stop_mult * _MIN_TARGET_RR
             _, stop_loss, take_profit = _compute_prices(
                 direction=direction,
                 current_price=current_price,

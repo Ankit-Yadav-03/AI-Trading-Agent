@@ -211,26 +211,21 @@ def validate_thesis(
                 holding_days=30
             )
 
-            # Risk-reward ratio on NET P&L
-            net_risk = abs(
-                cost_model.net_pnl(
-                    entry=entry_price,
-                    exit=stop_loss,
-                    qty=shares,
-                    side=direction,
-                    holding_days=5
-                )
-            )
-            if net_risk > 0:
-                rr_ratio = net_profit_at_target / net_risk
-            else:
-                rr_ratio = 0.0
+            # Reward-to-risk after transaction costs, BEFORE capital-gains tax.
+            # Tax is excluded on purpose: it is charged on the winning side only (a short-term
+            # loss offsets short-term gains), so including it understated reward/risk and made
+            # this gate contradict the orchestrator's minimum target. net_profit_at_target above
+            # stays after-tax and still feeds Rule 7.
+            stop_exit_cost = cost_model.calculate_transaction_cost(stop_loss, shares, "sell")
+            reward = abs(take_profit - entry_price) * shares - entry_cost - exit_cost
+            risk = abs(entry_price - stop_loss) * shares + entry_cost + stop_exit_cost
+            rr_ratio = reward / risk if risk > 0 else 0.0
 
         except Exception as e:
             logger.error("Cost model calculation failed: %s", str(e))
             warnings.append(f"COST_MODEL_ERROR: {str(e)}")
 
-    # --- Rule 6: Risk/reward ratio (on NET P&L) ---
+    # --- Rule 6: Risk/reward ratio (after costs, before tax) ---
     if rr_ratio < MIN_RISK_REWARD_RATIO and shares > 0:
         violations.append(
             f"RR_TOO_LOW: net R:R={rr_ratio:.2f}, minimum={MIN_RISK_REWARD_RATIO}"
