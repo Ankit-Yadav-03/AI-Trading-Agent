@@ -1,27 +1,33 @@
-PROPRIETARY LICENSE
+SOURCE-AVAILABLE, ALL RIGHTS RESERVED
 
 Copyright (c) 2026 Ankit Yadav
 
-All rights reserved.
+The source code and associated materials in this repository (the "Software")
+are made publicly viewable for transparency, review, and evaluation. Public
+availability of the repository or of its source code does not grant any
+license or permission to use, copy, modify, create derivative works from,
+publish, distribute, sublicense, sell, lease, run, deploy, commercialize,
+publicly perform or display, or otherwise exploit the Software.
 
-This repository and all of its source code, documentation, configuration,
-assets, and other materials (the "Software") are the confidential and
-proprietary information of Ankit Yadav.
+No rights are granted by implication, estoppel, or otherwise. Use of the
+Software in whole or in part, including for personal, educational,
+commercial, internal, testing, or production purposes, requires prior written
+permission from Ankit Yadav. Unauthorized use or redistribution is prohibited.
 
-Except as expressly authorized in writing by Ankit Yadav, no rights or
-licenses to the Software are granted. In particular, without prior written
-permission, you may not copy, reproduce, modify, create derivative works,
-publish, distribute, sublicense, sell, lease, publicly display, publicly
-perform, or otherwise make the Software available to any third party.
+Any written permission must identify the authorized person or organization,
+scope, permitted purposes, permitted environments, term, and any conditions.
+Nothing in this repository should be interpreted as a grant of rights to
+GitHub users, forkers, viewers, contributors, or downstream recipients.
 
-The Software is provided for private evaluation only where access has been
-authorized. Unauthorized use of the Software may violate applicable laws and
-is prohibited.
+Contributions do not transfer ownership or grant rights to anyone except as
+set out in a separate signed agreement. If separate terms are provided for a
+specific contribution or release, those terms apply only to that contribution
+or release.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL
-THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF,
-OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS" FOR VIEWING AND REVIEW, WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN
+NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE,
+ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OF, OR
+INABILITY TO USE, THE SOFTWARE.
