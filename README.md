@@ -4,9 +4,34 @@ A locally-hosted, human-in-the-loop AI trading agent for Indian equity markets (
 
 ---
 
+## Regulatory and Risk Notice
+
+> **This software does not guarantee profits or any particular investment result.** Trading and investing involve substantial risk, including the possible loss of the entire capital invested. Signals, analyses, theses, and risk rules produced or enforced by this software may be wrong, incomplete, delayed, or unsuitable for a particular person or market condition.
+
+This project is an experimental research and software tool for personal, educational, and paper-trading use. It is **not** a SEBI-registered investment adviser or research analyst, and it does not by itself constitute a recommendation to buy, sell, or hold a security or investment product. Do not market or present this software as a guaranteed-return, assured-profit, or “advisory” service. If you or a service based on this software provides investment advice or research to others for consideration, solicits clients, or otherwise carries out a regulated activity, obtain appropriate SEBI registration and legal/compliance advice before doing so. SEBI’s public guidance states that acting as an investment adviser without registration is illegal.
+
+Before using the software for real capital:
+
+- Understand the risks, applicable account charges, taxes, exchange and broker rules, and your own financial circumstances.
+- Verify all outputs independently and make every investment decision yourself.
+- Use only SEBI-recognised market infrastructure and SEBI-registered intermediaries, and do not share credentials or account-control information.
+- Do not claim or imply assured/consistent returns, risk-free investing, or performance that has not been independently and accurately verified.
+- Comply with broker authorization, consent, data, privacy, cybersecurity, and applicable securities-market requirements.
+- Obtain professional legal/tax advice for commercial deployment or publication of signals, recommendations, performance claims, or user-facing services.
+
+SEBI guidance used for this repository notice:
+
+- [SEBI Caution to Investor](https://investor.sebi.gov.in/cautiontoinvestor.html) — including cautions on guaranteed returns, investment advisers, and unregistered entities.
+- [SEBI Investor Charter](https://investor.sebi.gov.in/Investor-charter.html) — investor rights, responsibilities, risks, and due diligence.
+- [SEBI Legal and Regulations](https://www.sebi.gov.in/sebiweb/home/HomeAction.do?doListing=yes&sid=1&ssid=6&smid=0) — use SEBI's official search/listing to locate the latest consolidated/amended Investment Advisers and Research Analysts regulations.
+
+This section summarizes public guidance for repository users and is not legal advice. Regulations and official guidance can change; consult SEBI publications and qualified counsel for current requirements.
+
+---
+
 ## Honest Status
 
-This system is currently in Phase 0 — live validation. It has never executed a trade with real capital. The pipeline runs, LLM signals generate, theses are produced, and Upstox sandbox orders can be placed. None of this guarantees profitability or even correctness of signals. The LLM signal quality is a known weakness. Do not trade real capital until Phase 4 (ML models) is complete and you have a verified positive expectancy.
+This system is currently in Phase 0 — live validation. It has never executed a trade with real capital. The pipeline runs, LLM signals generate, theses are produced, and Upstox sandbox orders can be placed. None of this guarantees profitability.
 
 ---
 
@@ -472,11 +497,23 @@ Delete `storage/trading_agent.db` and restart. The DB is recreated automatically
 
 ---
 
-## Paper Trading Disclaimer
+## Paper Trading and Live-Trading Disclaimer
 
-This system connects to **Upstox sandbox** by default. No real money is used. Paper trading results do not predict live trading performance. Slippage, liquidity, and market impact are not realistically modelled in sandbox mode.
+This system connects to **Upstox sandbox** by default. No real money is used in the default paper/sandbox configuration. Paper trading results do not predict live trading performance and can materially differ because of slippage, liquidity, fills, market impact, latency, outages, and market conditions. Sandbox fills and historical tests may not be realistic.
 
-Do not trade real capital until:
-- Phase 4 (ML models) is complete
-- Minimum 3 months of paper trading with consistent positive expectancy
-- You understand every trade the system makes and why
+No software, backtest, paper-trade record, or apparent positive expectancy guarantees future profit. Before enabling live trading, independently consider whether:
+- the system's behavior and limitations are fully understood;
+- there is sufficient, representative out-of-sample validation;
+- the setup, risk controls, broker permissions, and failure handling are appropriate;
+- the contemplated use does not require SEBI registration or another authorization; and
+- real capital is affordable to lose.
+
+You remain solely responsible for brokerage configuration and for approving, rejecting, or cancelling trades. The human-in-the-loop control is not an assurance that an order or system is safe or profitable.
+
+---
+
+## License and Public Repository Status
+
+This repository is public for source visibility and review. **Public availability does not grant permission to use, copy, modify, run, deploy, redistribute, commercialize, or create derivative works from this project.** No rights are granted by viewing, downloading, cloning, or forking the repository, except where explicitly authorized in a separate written agreement.
+
+The applicable terms are in [LICENSE](LICENSE). Any use or redistribution requires prior written permission from Ankit Yadav.
