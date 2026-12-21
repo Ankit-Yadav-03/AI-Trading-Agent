@@ -79,6 +79,17 @@ def _parse_llm_json(text: str) -> dict:
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
+        # Tolerate a provider wrapper around one complete JSON object. Do not
+        # salvage partial JSON: that could silently change a trade decision.
+        decoder = json.JSONDecoder()
+        start = text.find("{")
+        if start >= 0:
+            try:
+                value, end = decoder.raw_decode(text, start)
+                if isinstance(value, dict) and not text[end:].strip().strip("`"):
+                    return value
+            except json.JSONDecodeError:
+                pass
         logger.error(
             "Orchestrator JSON parse error: %s\nRaw (first 800 chars): %s",
             str(e), text[:800]

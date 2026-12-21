@@ -259,7 +259,11 @@ def _infer_sentiment(headline: str) -> Optional[str]:
     return "neutral"
 
 
-def _match_quote(data: dict, instrument_key: str) -> Optional[dict]:
+def _match_quote(
+    data: dict,
+    instrument_key: str,
+    expected_symbol: Optional[str] = None,
+) -> Optional[dict]:
     """
     Return the LTP quote whose identity matches the requested instrument_key, else None.
 
@@ -270,12 +274,19 @@ def _match_quote(data: dict, instrument_key: str) -> Optional[dict]:
     prices get through. Only when a quote carries no instrument_token at all (older response
     format) does an exact key match, in colon or pipe form, count as identity.
     """
+    expected_symbol_key = f"NSE_EQ:{expected_symbol}" if expected_symbol else None
     for key, quote in data.items():
         if not isinstance(quote, dict):
             continue
         token = quote.get("instrument_token")
         if token is not None:
             if token == instrument_key:
+                return quote
+            # The v2 LTP endpoint may return the tradingsymbol form in
+            # instrument_token even when queried with the ISIN instrument key.
+            # Accept that alias only after the caller has resolved the ticker
+            # back to this exact instrument key in the locally loaded master.
+            if expected_symbol_key and token == expected_symbol_key and key == expected_symbol_key:
                 return quote
         elif key in (instrument_key, instrument_key.replace("|", ":")):
             return quote
@@ -691,8 +702,11 @@ class UpstoxData(MarketDataInterface):
         # Minimum sane price — any Nifty 50 stock below this is a data error
         _LTP_MIN_PRICE_FLOOR = 1.0
 
-        # If caller passed a raw ticker (no pipe character), resolve it first
+        # Resolve the ticker once so a response keyed by tradingsymbol can be
+        # checked against the exact ISIN requested below.
+        expected_symbol = None
         if "|" not in instrument_key:
+            expected_symbol = instrument_key.upper()
             resolved = self.get_instrument_key(instrument_key)
             if not resolved:
                 logger.warning(
@@ -700,6 +714,14 @@ class UpstoxData(MarketDataInterface):
                 )
                 return None
             instrument_key = resolved
+        else:
+            expected_symbol = next(
+                (
+                    ticker for ticker, key in self._instruments_map.items()
+                    if key == instrument_key
+                ),
+                None,
+            )
 
         url = f"{_BASE_V2}/market-quote/ltp"
         try:
@@ -717,7 +739,7 @@ class UpstoxData(MarketDataInterface):
                     return None
 
                 data = response.json().get("data") or {}
-                quote = _match_quote(data, instrument_key)
+                quote = _match_quote(data, instrument_key, expected_symbol)
                 if quote is None:
                     logger.warning(
                         "LTP identity mismatch for %s: response keys=%s instrument_tokens=%s — "

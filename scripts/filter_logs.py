@@ -256,6 +256,11 @@ def print_results(
 
 
 def main():
+    # Windows consoles often default to cp1252, while the log output contains
+    # symbols such as ₹ and the report uses Unicode separators/icons.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(
         description="Filter trading system logs by category and date"
     )

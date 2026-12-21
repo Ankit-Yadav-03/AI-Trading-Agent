@@ -59,6 +59,18 @@ def _parse_llm_json(text: str, agent_type: str) -> dict:
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
+        # Some providers prepend a short explanation even when JSON was
+        # requested. Accept exactly one complete object in that wrapper, but
+        # never attempt to repair an incomplete/truncated object.
+        decoder = json.JSONDecoder()
+        start = text.find("{")
+        if start >= 0:
+            try:
+                value, end = decoder.raw_decode(text, start)
+                if isinstance(value, dict) and not text[end:].strip().strip("`"):
+                    return value
+            except json.JSONDecodeError:
+                pass
         logger.error(
             "JSON parse error for %s: %s\nRaw text (first 500 chars): %s",
             agent_type, str(e), text[:500]
