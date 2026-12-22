@@ -43,6 +43,11 @@ def load_actions(path: Path = ACTIONS_PATH) -> pd.DataFrame:
         raise ValueError(f"{path}: factor must be > 0")
     if actions.duplicated(["symbol", "ex_date"]).any():
         raise ValueError(f"{path}: duplicate (symbol, ex_date) rows")
+    if "note" in actions.columns:
+        notes = actions["note"].fillna("").astype(str)
+    else:
+        notes = pd.Series("", index=actions.index, dtype=str)
+    actions["is_approx"] = notes.str.contains("approx", case=False, regex=False)
     return actions.sort_values(["symbol", "ex_date"]).reset_index(drop=True)
 
 
@@ -58,6 +63,14 @@ def adjust_ohlcv(df: pd.DataFrame, symbol: str, actions: pd.DataFrame) -> pd.Dat
         before = df["date"] < a.ex_date
         if not before.any():
             continue
+        if getattr(a, "is_approx", False):
+            logger.warning(
+                "%s: applying APPROX corporate action on %s (factor=%s) - %s",
+                symbol,
+                a.ex_date.date(),
+                a.factor,
+                getattr(a, "note", ""),
+            )
         df.loc[before, _PRICE_COLS] *= a.factor
         df.loc[before, "volume"] /= a.factor
         applied += 1
