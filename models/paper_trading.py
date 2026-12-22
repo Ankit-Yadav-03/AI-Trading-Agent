@@ -117,7 +117,7 @@ class PendingEntry(Base):
     fill_status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
     # "pending", "filled", "cancelled", "expired"
     filled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    fill_price: Mapped[Optional[float]] = mapped_column(Float, nullable=False, default=None)
+    fill_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
     # Processing flag — prevents double-processing by process_filled_entries()
     trade_created: Mapped[bool] = mapped_column(Integer, nullable=False, default=0)
 
