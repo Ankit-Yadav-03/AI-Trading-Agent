@@ -25,3 +25,4 @@ alembic/versions/__pycache__/
 db_query.py
 query_results.txt
 test_technical_agent.py
+.coverage
