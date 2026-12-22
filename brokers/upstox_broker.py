@@ -46,7 +46,15 @@ _RETRY_BASE_DELAY = 1.0
 
 def _build_configuration(sandbox: bool, access_token: str) -> upstox_client.Configuration:
     """Build upstox_client Configuration for sandbox or live mode."""
-    config = upstox_client.Configuration(sandbox=True) if sandbox else upstox_client.Configuration()
+    config = upstox_client.Configuration(sandbox=sandbox)
+    # The SDK caches the first Configuration instance globally and returns a
+    # copy on later calls, ignoring constructor arguments. Set mode/hosts
+    # explicitly so creating a sandbox config cannot poison a live config.
+    config.sandbox = bool(sandbox)
+    config.host = "https://api-sandbox.upstox.com" if sandbox else "https://api.upstox.com"
+    config.order_host = (
+        "https://api-sandbox.upstox.com" if sandbox else "https://api-hft.upstox.com"
+    )
     config.access_token = access_token
     return config
 
