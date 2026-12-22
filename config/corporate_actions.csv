@@ -1,0 +1,16 @@
+symbol,ex_date,factor,note
+BAJAJFINSV,2022-09-13,0.1,1:1 bonus + 1:5 split
+BAJFINANCE,2025-06-16,0.1,1:2 split + 4:1 bonus
+BPCL,2024-06-21,0.5,1:1 bonus
+DRREDDY,2024-10-28,0.2,1:5 split
+HDFCBANK,2025-08-26,0.5,1:1 bonus
+KOTAKBANK,2026-01-14,0.2,1:5 split (open/prev close = 0.1998)
+NESTLEIND,2024-01-05,0.1,1:10 split
+NESTLEIND,2025-08-08,0.5,1:1 bonus
+POWERGRID,2021-07-29,0.75,1:3 bonus (open/prev close = 0.7497) - confirm on NSE
+POWERGRID,2023-09-12,0.75,1:3 bonus - confirm on NSE
+RELIANCE,2024-10-28,0.5,1:1 bonus
+SIEMENS,2025-04-07,0.62,APPROX demerger factor - replace with NSE adjusted base price
+TATASTEEL,2022-07-28,0.1,1:10 split
+VEDL,2026-04-30,0.375,APPROX demerger factor - replace with NSE adjusted base price
+WIPRO,2024-12-03,0.5,1:1 bonus

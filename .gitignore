@@ -5,6 +5,7 @@ __pycache__/
 *.pyo
 *.pyd
 *.csv
+!config/corporate_actions.csv
 .Python
 data/bhavcopy/
 data/features/
