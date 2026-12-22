@@ -14,12 +14,14 @@ Usage:
   from utils.trading_calendar import trading_days_between
 
   days = trading_days_between(earnings_date, today)
-  # Negative = earnings was N trading days ago
-  # Positive = earnings is N trading days away
+  # Positive = to_date is N trading days after from_date
+  # Negative = to_date is N trading days before from_date
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
+
+from utils.time_utils import today_ist
 
 # ── NSE Holiday Schedule ──────────────────────────────────────────────────────
 # Public holidays on which NSE is closed (non-Saturday, non-Sunday).
@@ -83,6 +85,30 @@ def trading_days_between(from_date: date, to_date: date) -> int:
         current += timedelta(days=1)
 
     return sign * count
+
+
+def is_in_earnings_blackout(
+    earnings_date,
+    today=None,
+    window: int = 5,
+) -> bool:
+    """
+    Return True when today is within `window` trading days of earnings_date,
+    counting both before and after the earnings date.
+
+    Accepts date or datetime objects (time components are ignored). When
+    `today` is omitted, the current IST date is used.
+    """
+    def _as_date(value) -> date:
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        raise TypeError(f"expected date or datetime, got {type(value).__name__}")
+
+    ed = _as_date(earnings_date)
+    current = today_ist() if today is None else _as_date(today)
+    return abs(trading_days_between(ed, current)) <= window
 
 
 def trading_days_to_earnings(earnings_date_iso: str) -> Optional[int]:

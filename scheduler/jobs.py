@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from utils.trading_calendar import trading_days_between
+from utils.trading_calendar import trading_days_between, is_in_earnings_blackout
 from utils.time_utils import today_ist, now_ist, now_ist_naive
 from utils.input_archive import current_ticker as _archive_ticker
 from scheduler.cycle_tracker import CycleTracker
@@ -1122,25 +1122,27 @@ async def run_analysis_cycle(
                     continue
                 _earnings_days = await get_days_to_earnings(ticker)
                 _trading_days_to_earnings = None
+                _in_blackout = False
 
                 if _earnings_days is not None:
                     from market_data.nse_earnings_calendar import _get_from_json
                     _edate_str = _get_from_json(ticker)
                     if _edate_str:
                         try:
-                            _ed = datetime.fromisoformat(_edate_str)
-                            _trading_days_to_earnings = trading_days_between(
-                                _ed, datetime.now(_IST).replace(tzinfo=None)  # trading_days_between expects naive
-                            )
+                            _ed = datetime.fromisoformat(_edate_str).date()
+                            _today = today_ist()
+                            _trading_days_to_earnings = trading_days_between(_ed, _today)
+                            _in_blackout = is_in_earnings_blackout(_ed, _today)
                         except ValueError:
                             _trading_days_to_earnings = _earnings_days
+                            _in_blackout = abs(_earnings_days) <= 5
 
-                    if _trading_days_to_earnings is not None and -5 <= _trading_days_to_earnings <= 5:
+                    if _trading_days_to_earnings is not None and _in_blackout:
                         logger.info(
                             "Skipping %s - earnings %s (%+d trading days): "
                             "within blackout window [-5, +5]",
                             ticker,
-                            "upcoming" if _trading_days_to_earnings >= 0 else "recent",
+                            "upcoming" if _trading_days_to_earnings < 0 else "recent",
                             _trading_days_to_earnings
                         )
                         tracker.skipped_earnings(ticker)
